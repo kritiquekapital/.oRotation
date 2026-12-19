@@ -1,0 +1,254 @@
+// Rotation engine: the same market math as scripts/metrics.sql and scripts/news.py,
+// written in plain JavaScript so a visitor's own data is processed only in their browser.
+// Input: plays [{t: epoch ms, artist, ms, skipped, src: 'spotify' | 'lastfm'}].
+// Output: {market, files} shaped like docs/data/market.json and docs/data/artists/<TICKER>.json.
+(function (root) {
+const DAY = 864e5;
+const r3 = (x, n = 3) => x == null || !isFinite(x) ? null : Math.round(x * 10 ** n) / 10 ** n;
+const iso = d => new Date(d * DAY).toISOString().slice(0, 10);          // day number -> 'YYYY-MM-DD'
+const dayNum = s => Math.round(Date.parse(s + 'T00:00:00Z') / DAY);     // 'YYYY-MM-DD' -> day number
+
+function localDayFn(tz) {
+  const fmt = new Intl.DateTimeFormat('en-CA', {timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit'});
+  const cache = new Map();
+  return t => {                    // cache per hour: every time zone offset is a whole or half hour... close enough per 15 min
+    const k = Math.floor(t / 9e5);
+    let v = cache.get(k);
+    if (v === undefined) { v = dayNum(fmt.format(new Date(t))); cache.set(k, v); }
+    return v;
+  };
+}
+
+function autoTicker(name, used) {
+  const base = (name.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'X').slice(0, 4);
+  let t = base, k = 2;
+  while (used.has(t)) t = base.slice(0, 3) + k++;
+  used.add(t);
+  return t;
+}
+
+function build(plays, opts = {}) {
+  const tz = opts.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const genreOf = opts.genres || {};
+  const indexTicker = opts.indexTickers || {};
+  const toDay = localDayFn(tz);
+
+  // per artist: day -> [volume, minutes, starts, skips]
+  const per = new Map();
+  const real = [];
+  let lastDay = -Infinity;
+  for (const p of plays) {
+    if (!p.artist) continue;
+    const d = toDay(p.t);
+    let m = per.get(p.artist); if (!m) per.set(p.artist, m = new Map());
+    let c = m.get(d); if (!c) m.set(d, c = [0, 0, 0, 0]);
+    if (p.src === 'spotify') { c[2]++; if (p.skipped) c[3]++; }
+    if (p.ms >= 30000) { c[0]++; c[1] += p.ms / 60000; real.push(p); if (d > lastDay) lastDay = d; }
+  }
+  // artists only count once they have a real (30 s+) play
+  const names = [...per.keys()].filter(a => [...per.get(a).values()].some(c => c[0] > 0)).sort();
+  let firstDay = Infinity;
+  const first = {};
+  for (const a of names) { first[a] = Math.min(...[...per.get(a)].filter(([, c]) => c[0] > 0).map(([d]) => d)); firstDay = Math.min(firstDay, first[a]); }
+  const N = lastDay - firstDay + 1;
+  const economy = new Float64Array(N);
+  for (const a of names) for (const [d, c] of per.get(a)) if (d >= first[a] && d <= lastDay) economy[d - firstDay] += c[1];
+  const ecoPre = new Float64Array(N + 1); for (let i = 0; i < N; i++) ecoPre[i + 1] = ecoPre[i] + economy[i];
+
+  const used = new Set(Object.values(opts.tickers || {}));
+  const artists = [], files = {}, rowsBy = {};
+  for (const a of names) {
+    const d0 = first[a], n = lastDay - d0 + 1, m = per.get(a);
+    const vol = new Float64Array(n), min = new Float64Array(n), st = new Float64Array(n), sk = new Float64Array(n);
+    for (const [d, c] of m) if (d >= d0 && d <= lastDay) { const i = d - d0; vol[i] = c[0]; min[i] = c[1]; st[i] = c[2]; sk[i] = c[3]; }
+    const price = new Float64Array(n);
+    for (let i = 0; i < n; i++) price[i] = i ? 0.25 * min[i] + 0.75 * price[i - 1] : min[i];
+    const pre = arr => { const p = new Float64Array(n + 1); for (let i = 0; i < n; i++) p[i + 1] = p[i] + arr[i]; return p; };
+    const pv = new Float64Array(n); for (let i = 0; i < n; i++) pv[i] = price[i] * vol[i];
+    const P = {vol: pre(vol), min: pre(min), st: pre(st), sk: pre(sk), pv: pre(pv), min2: pre(min.map(x => x * x))};
+    const sum = (k, i, w) => P[k][i + 1] - P[k][Math.max(0, i - w + 1)];
+    // listening weeks (Monday-based) in each 90-day window
+    const weekOf = i => Math.floor((d0 + i + 3) / 7);   // day 0 (1970-01-01) was a Thursday
+    const wcount = new Map(); let weeks = 0;
+    const rows = [], ratio = [];
+    for (let i = 0; i < n; i++) {
+      if (vol[i] > 0) { const w = weekOf(i); wcount.set(w, (wcount.get(w) || 0) + 1); if (wcount.get(w) === 1) weeks++; }
+      const out = i - 90; if (out >= 0 && vol[out] > 0) { const w = weekOf(out); wcount.set(w, wcount.get(w) - 1); if (!wcount.get(w)) weeks--; }
+      const v30 = sum('vol', i, 30), v90 = sum('vol', i, 90);
+      const vwap30 = v30 ? sum('pv', i, 30) / v30 : null, vwap90 = v90 ? sum('pv', i, 90) / v90 : null;
+      const lag = i >= 30 ? price[i - 30] : null;
+      const ret30 = lag != null && lag >= 0.5 ? price[i] / lag - 1 : null;
+      const w90 = Math.min(90, i + 1), m90 = sum('min', i, 90), mean = m90 / w90;
+      const sd = Math.sqrt(Math.max(0, sum('min2', i, 90) / w90 - mean * mean));
+      const vola = mean ? sd / mean : null;
+      const gi = d0 + i - firstDay, eco90 = ecoPre[gi + 1] - ecoPre[Math.max(gi - 89, d0 - firstDay)];
+      const share = eco90 ? m90 / eco90 : null;
+      const s30 = sum('st', i, 30), si = s30 >= 10 ? sum('sk', i, 30) / s30 : null;
+      ratio.push(vwap90 ? price[i] / vwap90 : null);
+      const fiery = i >= 4 && ratio.slice(-5).every(x => x != null && x >= 2);
+      const tier = v90 === 0 && i + 1 > 90 ? 'delisted' : m90 >= 60 && weeks >= 3 ? 'listed' : 'otc';
+      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90]);
+    }
+    rowsBy[a] = rows;
+  }
+
+  // tickers and genres
+  const tickers = {};
+  for (const a of names) tickers[a] = (opts.tickers || {})[a] || autoTicker(a, used);
+  const genres = {};
+  for (const a of names) genres[a] = genreOf[a] || 'Untagged';
+  const idxT = g => indexTicker[g] || g.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'MISC';
+
+  // genre index weights over the last 90 days
+  const m90Last = a => rowsBy[a].at(-1)[11];
+  const genreTotal = {};
+  for (const a of names) genreTotal[genres[a]] = (genreTotal[genres[a]] || 0) + m90Last(a);
+
+  const feed = [];
+  for (const a of names) {
+    const rows = rowsBy[a], last = rows.at(-1);
+    const art = {
+      name: a, ticker: tickers[a], genre: genres[a], index: idxT(genres[a]), first_day: rows[0][0],
+      index_weight: r3(genreTotal[genres[a]] ? m90Last(a) / genreTotal[genres[a]] : null, 4),
+      latest: {price: r3(last[1]), volume: last[2], vwap_30: r3(last[3]), short_interest_30: r3(last[5]),
+               tier: last[6], fiery: last[7], return_30: r3(last[8]), volatility_90: r3(last[9]), market_share_90: r3(last[10], 4)},
+    };
+    if (opts.images && opts.images[a]) art.image = opts.images[a];
+    artists.push(art);
+    files[art.ticker] = {
+      series: rows.map(x => [x[0], r3(x[1]), x[2], r3(x[3]), r3(x[4], 1), r3(x[5])]),
+      fiery_days: rows.filter(x => x[7]).map(x => x[0]),
+      releases: [],
+    };
+    feed.push(...artistNews(art, rows.map(x => x.slice(0, 8))));
+  }
+
+  // indexes: sum of member prices, rebased so the first 30 days with listening average 100
+  const groups = {'Total market': names};
+  for (const a of names) (groups[genres[a]] = groups[genres[a]] || []).push(a);
+  const indexes = [];
+  const order = ['Total market', ...Object.keys(groups).filter(g => g !== 'Total market').sort()];
+  for (const g of order) {
+    const cap = new Float64Array(N), vol = new Float64Array(N), mins = new Float64Array(N);
+    for (const a of groups[g]) rowsBy[a].forEach(x => { const i = dayNum(x[0]) - firstDay; cap[i] += x[1]; vol[i] += x[2]; mins[i] += x[4]; });
+    const caps = [...cap].filter(c => c > 0).slice(0, 30);
+    const base = caps.reduce((s, c) => s + c, 0) / (caps.length || 1) || 1;
+    const series = [];
+    for (let i = 0; i < N; i++) {
+      const level = 100 * cap[i] / base;
+      let pv = 0, v = 0;
+      for (let k = Math.max(0, i - 29); k <= i; k++) { pv += 100 * cap[k] / base * vol[k]; v += vol[k]; }
+      series.push([iso(firstDay + i), r3(level, 2), vol[i], r3(v ? pv / v : null, 2), r3(mins[i], 1)]);
+    }
+    const lastL = series.at(-1)[1], lag = series.length > 30 ? series.at(-31)[1] : null;
+    const x = {
+      name: g === 'Total market' ? g : `${g} index`, genre: g, ticker: g === 'Total market' ? 'MKT' : idxT(g),
+      members: groups[g].map(a => tickers[a]).sort((p, q) => (artistsBy(q).latest.market_share_90 || 0) - (artistsBy(p).latest.market_share_90 || 0)),
+      latest: {level: lastL, return_30: lag ? r3(lastL / lag - 1) : null, vwap_30: series.at(-1)[3],
+               members: groups[g].filter(a => rowsBy[a].at(-1)[6] !== 'delisted').length},
+      series,
+    };
+    indexes.push(x);
+    feed.push(...indexNews(x, series));
+  }
+  function artistsBy(t) { return artists.find(a => a.ticker === t); }
+  const idxRet = Object.fromEntries(indexes.map(x => [x.ticker, x.latest.return_30]));
+  for (const a of artists) { const ar = a.latest.return_30, ir = idxRet[a.index]; a.latest.alpha_30 = ar == null || ir == null ? null : r3(ar - ir); }
+
+  // co-listening edges: back-to-back plays under 30 minutes apart
+  real.sort((p, q) => p.t - q.t);
+  const edgeMap = new Map();
+  for (let i = 1; i < real.length; i++) {
+    const p = real[i - 1], q = real[i];
+    if (p.artist === q.artist || q.t - p.t >= 30 * 6e4 || !tickers[p.artist] || !tickers[q.artist]) continue;
+    const [x, y] = [p.artist, q.artist].sort(), k = x + '\u0000' + y;
+    edgeMap.set(k, (edgeMap.get(k) || 0) + 1);
+  }
+  const edges = [...edgeMap].map(([k, w]) => { const [x, y] = k.split('\u0000'); return {a: tickers[x], b: tickers[y], weight: w}; })
+    .sort((p, q) => q.weight - p.weight || (p.a + p.b).localeCompare(q.a + q.b));
+
+  const eco = [...economy].map((m, i) => [iso(firstDay + i), r3(m, 1)]);
+  feed.push(...economyNews(eco));
+  feed.sort((p, q) => (q.day + q.ticker + q.kind + q.text).localeCompare(p.day + p.ticker + p.kind + p.text));
+  return {market: {as_of: iso(lastDay), economy: eco, indexes, artists, edges, news: feed}, files};
+}
+
+// ---------- news (same rules as scripts/news.py) ----------
+const gap = (a, b) => dayNum(b) - dayNum(a);
+function artistNews(a, rows) {
+  const t = a.ticker, out = [], add = (day, kind, text) => out.push({day, ticker: t, kind, text});
+  add(rows[0][0], 'ipo', `${a.name} (${t}) starts trading` + (rows[0][6] === 'otc' ? ' on the penny-stock board' : ''));
+  let runMax = 0, lastAth = null, lastMove = null, lastPlay = rows[0][0], siHigh = false;
+  rows.forEach(([day, price, vol, , , si, tier, fiery], i) => {
+    if (i) {
+      const prev = rows[i - 1];
+      if (prev[6] !== tier) {
+        if (tier === 'listed' && prev[6] === 'otc') add(day, 'uplist', `${t} uplists to the main board after 60+ minutes in 90 days`);
+        else if (tier === 'otc' && prev[6] === 'listed') add(day, 'downlist', `${t} slips back to the penny-stock board`);
+        else if (tier === 'delisted') add(day, 'delist', `${t} is delisted after 90 days without a play`);
+        else if (prev[6] === 'delisted') add(day, 'relist', `${t} relists after ${gap(lastPlay, day)} days away`);
+      }
+      if (fiery && !prev[7]) add(day, 'fiery', `${t} enters a fiery run: 5 straight days at twice its 90-day VWAP or more`);
+      if (i >= 7 && tier === 'listed' && Math.min(price, rows[i - 7][1]) >= 2 && (lastMove == null || gap(lastMove, day) >= 60)) {
+        const r7 = price / rows[i - 7][1] - 1;
+        if (r7 >= 1.5) { add(day, 'move', `${t} up ${Math.round(r7 * 100)}% this week`); lastMove = day; }
+        else if (r7 <= -0.7) { add(day, 'move', `${t} down ${Math.round(-r7 * 100)}% this week`); lastMove = day; }
+      }
+      if (si != null && si >= 0.35 && !siHigh) { add(day, 'short', `Short interest in ${t} climbs to ${Math.round(si * 100)}%: you're skipping more of its tracks`); siHigh = true; }
+      else if (si != null && si < 0.2) siHigh = false;
+    }
+    if (vol) lastPlay = day;
+    if (price > runMax) {
+      if (i >= 60 && tier === 'listed' && price >= 3 && (lastAth == null || gap(lastAth, day) >= 45)) { add(day, 'ath', `${t} hits an all-time high of ${price.toFixed(1)} minutes a day`); lastAth = day; }
+      runMax = price;
+    }
+  });
+  return out;
+}
+function indexNews(x, rows) {
+  const t = x.ticker, out = []; let runMax = 0, lastAth = null, lastMove = null;
+  rows.forEach(([day, level], i) => {
+    if (i >= 7 && Math.min(level, rows[i - 7][1]) >= 20 && (lastMove == null || gap(lastMove, day) >= 60)) {
+      const r7 = level / rows[i - 7][1] - 1;
+      if (Math.abs(r7) >= (r7 > 0 ? 0.6 : 0.4)) { out.push({day, ticker: t, kind: 'index', text: `$${t} ${r7 > 0 ? 'rallies' : 'falls'} ${Math.round(Math.abs(r7) * 100)}% this week`}); lastMove = day; }
+    }
+    if (level > runMax) {
+      if (i >= 90 && (lastAth == null || gap(lastAth, day) >= 60)) { out.push({day, ticker: t, kind: 'index', text: `$${t} sets a record at ${level.toFixed(1)}`}); lastAth = day; }
+      runMax = level;
+    }
+  });
+  return out;
+}
+function economyNews(eco) {
+  const months = {}; eco.forEach(([d, m]) => months[d.slice(0, 7)] = (months[d.slice(0, 7)] || 0) + m);
+  const keys = Object.keys(months).sort(), out = []; let best = 0;
+  for (const k of keys.slice(0, -1)) {
+    if (months[k] > best) {
+      if (best) out.push({day: `${k}-28`, ticker: 'MKT', kind: 'economy', text: `Record month for the economy: ${Math.round(months[k] / 60)} hours of listening in ${new Date(k + '-15T12:00:00Z').toLocaleDateString('en-US', {month: 'long', year: 'numeric', timeZone: 'UTC'})}`});
+      best = months[k];
+    }
+  }
+  return out;
+}
+
+// ---------- readers: keep only what the market needs, drop everything private ----------
+function fromSpotifyJson(list) {
+  const out = [];
+  for (const r of list) {
+    const artist = r.master_metadata_album_artist_name;
+    if (!artist || !r.ts) continue;   // podcasts and audiobooks have no artist
+    out.push({t: Date.parse(r.ts), artist, ms: +r.ms_played || 0, skipped: !!r.skipped || r.reason_end === 'fwdbtn', src: 'spotify'});
+  }
+  return out;
+}
+function fromLastfm(scrobbles, spotifyPlays = []) {
+  // only after the newest Spotify play; length = artist's typical full play from Spotify, else 3.5 min
+  const cutoff = spotifyPlays.reduce((m, p) => Math.max(m, p.t), -Infinity);
+  const lens = {};
+  for (const p of spotifyPlays) if (p.ms >= 30000) (lens[p.artist] = lens[p.artist] || []).push(p.ms);
+  const typical = a => { const l = lens[a]; if (!l) return 210000; l.sort((x, y) => x - y); return l[Math.floor(l.length / 2)]; };
+  return scrobbles.filter(s => s.uts * 1000 > cutoff).map(s => ({t: s.uts * 1000, artist: s.artist, ms: typical(s.artist), skipped: false, src: 'lastfm'}));
+}
+
+root.TickerEngine = {build, fromSpotifyJson, fromLastfm};
+})(typeof window !== 'undefined' ? window : globalThis);
