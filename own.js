@@ -24,7 +24,7 @@ async function readFiles(list) {
     if (/\.zip$/i.test(f.name) || f.type.includes('zip')) {
       status('Opening the ZIP…');
       await loadScript(JSZIP);
-      const zip = await window.JSZip.loadAsync(f);
+      const zip = await window.JSZip.loadAsync(await f.arrayBuffer());
       const entries = Object.values(zip.files).filter(e => !e.dir && isHistoryName(e.name));
       for (const [i, e] of entries.entries()) { status(`Reading ${i + 1} of ${entries.length} history files…`); texts.push(await e.async('string')); }
     } else if (/\.json$/i.test(f.name)) {
@@ -46,6 +46,7 @@ async function show(plays, label, genres = {}, viaLastfm = false) {
   if (!market.artists.length) { status('No music plays found in those files.'); return null; }
   window.Ticker.load(market, files, label);
   $('own-reset').hidden = false;
+  setTimeout(() => { const d = document.getElementById('own-dlg'); if (d && d.open) d.close(); }, 1500);
   status(`Done: ${market.artists.length} artists from ${plays.length.toLocaleString()} plays. ` +
     (viaLastfm ? 'Only Last.fm was asked for anything; nothing else left your browser.' : 'Nothing left your browser.'));
   return market;
