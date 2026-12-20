@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Locks the page down: it can only talk to its own files and Last.fm, load scripts from itself and cdnjs,
+     and show pictures from itself and Deezer. Your data has nowhere else to go. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; connect-src 'self' https://ws.audioscrobbler.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>.oRotation</title>
+<meta name="claude:search" content=".oRotation is a full-screen trading terminal that treats music listening history as a stock market, laid out like TradingView: a resizable watchlist of artists and genre index funds on the left, a large price chart with crosshair, volume and a range slider in the middle, a news and network panel underneath, and quote details on the right. Artists are tickers, skips are short interest, releases are earnings days. A World tab maps where your artists come from, with regional exchanges such as New York, London, Seoul and Lagos, and currency pairs between regions. A Music mode keeps the same panels but reads like a music app, with Vinyl and Club themes, a spinning record for the open artist, equalizer volume bars and a now-playing bar.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;800&family=Bebas+Neue&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,500&family=Geist:wght@400;500;700&family=Share+Tech+Mono&family=Special+Elite&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<!-- Umami analytics: paste your Umami tracking script tag here. Then add its host (for example
+     https://cloud.umami.is, or your own Umami address) to script-src AND connect-src in the
+     Content-Security-Policy line above, or the browser will block it. -->
+</head>
+<body>
+<header class="top">
+  <button class="icon" id="left-toggle" aria-label="Show or hide the watchlist" aria-controls="left" title="Watchlist">☰</button>
+  <h1>.oRotation</h1>
+  <label class="search">
+    <span class="sr">Search an artist, ticker or genre</span>
+    <input id="q" type="search" list="ticker-list" placeholder="Search ticker, artist or genre" autocomplete="off">
+    <datalist id="ticker-list"></datalist>
+  </label>
+  <div class="strip" id="economy" aria-label="Market summary"></div>
+  <div class="mode" role="group" aria-label="Mode">
+    <button data-set-mode="trader" aria-pressed="true">Trader</button><button data-set-mode="music" aria-pressed="false">Music</button>
+  </div>
+  <label class="skin-pick" id="skin-pick" hidden><span class="sr">Theme</span>
+    <select id="skin"><option value="vinyl">Vinyl</option><option value="club">Club</option><option value="booth">Booth</option><option value="darkroom">Darkroom</option><option value="print">Print</option><option value="cassette">Cassette</option><option value="radio">Radio</option><option value="seasons">Seasons</option></select>
+  </label>
+  <button id="recap-open" class="ghost" title="Your year in review">Recap</button>
+  <button id="own-open" class="ghost">Use my data</button>
+  <div class="menu-wrap">
+    <button id="layout-open" class="ghost" aria-haspopup="true" aria-expanded="false" aria-controls="layout-menu">Layout ▾</button>
+    <div class="menu" id="layout-menu" hidden>
+      <h3>Modules</h3>
+      <div id="mod-list"></div>
+      <h3>Layouts</h3>
+      <div class="presets">
+        <button data-preset="trading">Trading</button><button data-preset="chart">Chart focus</button><button data-preset="research">Research</button><button data-preset="all">Everything</button>
+      </div>
+      <p class="meta">Drag a module by its title bar, resize it from any edge or the corner, pop it out to float, or maximize it. Your layout is saved in this browser.</p>
+    </div>
+  </div>
+</header>
+
+<main id="app">
+  <aside id="left" class="side" aria-label="Watchlist">
+    <div class="side-head">
+      <div class="tabs" role="tablist" aria-label="Watchlist">
+        <button role="tab" id="wl-tab-all" aria-selected="true" data-wl="all">All</button>
+        <button role="tab" id="wl-tab-idx" aria-selected="false" data-wl="index" data-m="Genres">Indexes</button>
+        <button role="tab" id="wl-tab-art" aria-selected="false" data-wl="artist">Artists</button>
+        <button role="tab" id="wl-tab-world" aria-selected="false" data-wl="world">World</button>
+      </div>
+      <input id="wl-filter" type="search" placeholder="Filter" aria-label="Filter the watchlist" autocomplete="off">
+      <div class="wl-cols"><button data-sort="ticker" data-m="Artist">Symbol</button><button data-sort="price" data-m="Heat">Last</button><button data-sort="chg">30D</button></div>
+    </div>
+    <ul id="wl" class="wl" role="listbox" aria-label="Tickers"></ul>
+  </aside>
+  <div class="resizer" id="left-resize" role="separator" aria-orientation="vertical" aria-label="Resize the watchlist" tabindex="0"></div>
+
+  <section id="board" aria-label="Workspace">
+    <article class="mod" id="mod-chart" data-mod="chart" aria-label="Chart">
+      <header class="mod-head"><h2 class="mod-title">Chart</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Chart">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Chart">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Chart">✕</button></span>
+      </header>
+      <div class="mod-body chart-mod" id="center">
+    <div class="quote">
+      <span class="disc" id="disc" aria-hidden="true"></span>
+      <div class="who">
+        <p class="sym" id="sym"></p>
+        <h2 id="name">–</h2>
+      </div>
+      <div class="px"><span class="price" id="price">–</span><span class="chg" id="chg"></span></div>
+      <span class="vu" id="vu" aria-hidden="true"><i></i><b>VU</b></span>
+      <p class="meta" id="meta"></p>
+    </div>
+    <div class="toolbar">
+      <div class="ranges" role="group" aria-label="Chart range">
+        <button data-d="30">1M</button><button data-d="91">3M</button><button data-d="182">6M</button><button data-d="365">1Y</button><button data-d="0">All</button>
+      </div>
+      <button id="cmp" class="ghost" hidden aria-pressed="false"></button>
+      <button id="replay" class="ghost" aria-pressed="false" title="Play the history day by day">▶ Replay</button>
+      <button id="card-open" class="ghost" title="Save a trading card picture of this ticker">Card</button>
+      <span class="hint">Drag to zoom · double-click to reset</span>
+    </div>
+    <div class="chart-box" id="chart-box">
+      <canvas id="chart" aria-label="Price chart. Drag across it to zoom into a period."></canvas>
+      <div class="legend-line" id="tip"></div>
+    </div>
+    <canvas id="brush" aria-label="Range slider over the full history"></canvas>
+      </div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-news" data-mod="news" aria-label="News">
+      <header class="mod-head"><h2 class="mod-title" data-m="The feed">News</h2><span class="mod-extra" id="news-tools"><button id="news-mine" class="chip on">This ticker</button><button id="news-all" class="chip">All</button></span>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out News">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize News">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close News">✕</button></span>
+      </header>
+      <div class="pane mod-body" id="pane-news"><ul id="news"></ul><button id="news-more" class="ghost" hidden>Show more</button></div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-heat" data-mod="heat" aria-label="Heatmap">
+      <header class="mod-head"><h2 class="mod-title">Heatmap</h2><span class="mod-extra" id="heat-tools"><button class="chip on" data-hm="genre">By genre</button><button class="chip" data-hm="region">By region</button><button class="chip" data-hm="none">All</button></span>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Heatmap">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Heatmap">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Heatmap">✕</button></span>
+      </header>
+      <div class="pane mod-body" id="pane-heat" hidden><div class="hm" id="hm" role="list" aria-label="Heatmap: each box is an artist, sized by share of your listening and colored by 30-day change"></div></div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-world" data-mod="world" aria-label="World">
+      <header class="mod-head"><h2 class="mod-title">World</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out World">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize World">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close World">✕</button></span>
+      </header>
+      <div class="pane mod-body" id="pane-world" hidden>
+        <div class="world">
+          <svg id="map" role="img" aria-label="Map of where the artists you listen to come from. Select a country to open its exchange."></svg>
+          <div class="world-side">
+            <h3 data-m="Where you listen">Exchanges</h3><ul id="exchanges"></ul>
+            <h3 data-m="Pairs">Currency pairs</h3><ul id="fx"></ul>
+            <p class="meta" id="world-note"></p>
+          </div>
+        </div>
+      </div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-net" data-mod="net" aria-label="Network">
+      <header class="mod-head"><h2 class="mod-title" data-m="Back to back">Network</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Network">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Network">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Network">✕</button></span>
+      </header>
+      <div class="pane mod-body" id="pane-net" hidden>
+        <svg id="net" role="img" aria-label="Network of artists played back to back"></svg>
+        <p class="legend" id="legend"></p>
+      </div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-details" data-mod="details" aria-label="Details">
+      <header class="mod-head"><h2 class="mod-title">Details</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Details">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Details">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Details">✕</button></span>
+      </header>
+    <div class="rpane mod-body" id="rpane-details">
+      <h3 id="period-title">In view</h3>
+      <dl class="kv" id="period"></dl>
+      <h3 data-m="Stats">Key stats</h3>
+      <dl class="kv" id="stats"></dl>
+      <div id="members"></div>
+    </div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-movers" data-mod="movers" aria-label="Movers">
+      <header class="mod-head"><h2 class="mod-title" data-m="Charts">Movers</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Movers">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Movers">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Movers">✕</button></span>
+      </header>
+    <div class="rpane mod-body" id="rpane-movers" hidden><div id="movers"></div></div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-cal" data-mod="cal" aria-label="Earnings">
+      <header class="mod-head"><h2 class="mod-title" data-m="Drop days">Earnings</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Earnings">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Earnings">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Earnings">✕</button></span>
+      </header>
+    <div class="rpane mod-body" id="rpane-cal" hidden><div id="cal"></div></div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+    <article class="mod" id="mod-about" data-mod="about" aria-label="About">
+      <header class="mod-head"><h2 class="mod-title">About</h2>
+        <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out About">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize About">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close About">✕</button></span>
+      </header>
+    <div class="rpane mod-body" id="rpane-about" hidden>
+      <h3 data-m="How it works">How the market works</h3>
+      <ul class="rules" data-for="trader">
+        <li><b>Price</b> is a 7-day moving average of minutes a day, so it falls on its own when you stop listening. A play counts at 30 seconds.</li>
+        <li><b>Genre indexes</b> work like ETFs: the sum of their members' prices, rebased so their first 30 days average 100.</li>
+        <li><b>Short interest</b> is the share of track starts skipped over 30 days. <b>Alpha</b> is a 30-day return minus the genre index's.</li>
+        <li><b>Earnings days</b> are release dates, with the price checked two weeks later.</li>
+        <li><b>Penny stock (OTC)</b>: under 60 minutes in 90 days. <b>Listed</b>: 60+ minutes over 3+ weeks. <b>Delisted</b>: no plays for 90 days.</li>
+        <li><b>Fiery run</b>: price at least twice its 90-day VWAP for 5 days in a row.</li>
+      </ul>
+      <ul class="rules" data-for="music">
+        <li><b>Heat</b> is a 7-day average of the minutes a day you spend with an artist, so it cools on its own when you stop. A play counts at 30 seconds.</li>
+        <li><b>Genres</b> add up their artists' heat, starting from 100.</li>
+        <li><b>Skip rate</b> is the share of tracks you skipped over 30 days. <b>vs genre</b> compares an artist's 30-day change with their genre's.</li>
+        <li><b>Drop days</b> are release dates, with a look back two weeks later.</li>
+        <li><b>Deep cut</b>: under 60 minutes in 90 days. <b>In rotation</b>: 60+ minutes over 3+ weeks. <b>Out of rotation</b>: no plays for 90 days.</li>
+        <li><b>On fire</b>: heat at least twice its usual level for 5 days in a row.</li>
+        <li>The record spins faster when an artist is heating up and stops when they're out of rotation.</li>
+      </ul>
+      <p><a class="link-btn" href="how.html">How it's built: the SQL behind every number →</a></p>
+      <p class="meta" id="asof">Loading market data…</p>
+      <p class="meta" id="foot"></p>
+    </div>
+      <span class="mod-grip" aria-hidden="true"></span>
+    </article>
+  </section>
+</main>
+<footer class="np" id="np" aria-label="Now playing" hidden>
+  <button class="np-main" id="np-main"><span class="disc mini" id="np-disc" aria-hidden="true"></span><span class="np-txt"><small id="np-scope">Most played right now</small><b id="np-name"></b></span></button>
+  <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+  <span class="np-stat" id="np-stat"></span>
+  <span class="np-bar" id="np-bar-wrap"><span id="np-bar"></span></span>
+  <button class="np-up" id="np-up" hidden></button>
+</footer>
+<div class="backdrop" id="backdrop" hidden></div>
+
+<dialog id="own-dlg" aria-labelledby="own-title">
+  <div class="dlg-head"><h2 id="own-title">Use your own listening</h2><button class="icon" id="own-close" aria-label="Close">✕</button></div>
+  <p>Everything runs in your browser. Your files are never uploaded, and the page is locked so it can't send them anywhere. Close the tab and it's gone.</p>
+  <div class="own-grid">
+    <div>
+      <h3>Spotify export</h3>
+      <p class="meta">Request your Extended streaming history from Spotify's Account Privacy page, then drop the ZIP (or its JSON files) here.</p>
+      <label class="drop" id="drop">
+        <input id="files" type="file" accept=".zip,.json,application/zip,application/json" multiple>
+        <span>Choose or drop files</span>
+      </label>
+    </div>
+    <div>
+      <h3>Last.fm</h3>
+      <p class="meta">Your scrobbles are public, so a username is enough. You'll also need a free Last.fm API key.</p>
+      <label>Username <input id="lfm-user" autocomplete="off"></label>
+      <label>API key <input id="lfm-key" autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input id="lfm-tags" type="checkbox" checked> Look up genres on Last.fm (sends your top artist names to Last.fm)</label>
+      <button id="lfm-go">Load from Last.fm</button>
+    </div>
+  </div>
+  <p class="demo-line">Just want to look around? <button class="ghost" data-demo>Try the sample market</button> <span class="meta">128 popular artists from 19 genres and 9 regions, with made-up listening.</span></p>
+  <p class="status" id="own-status" role="status"></p>
+  <button id="own-reset" class="ghost" hidden>Back to the sample market</button>
+</dialog>
+
+<dialog id="card-dlg" aria-labelledby="card-title">
+  <div class="dlg-head"><h2 id="card-title">Trading card</h2><button class="icon" id="card-close" aria-label="Close">✕</button></div>
+  <img id="card-img" alt="Trading card for the open ticker">
+  <p class="dlg-actions"><a id="card-save" class="ghost btn" download="rotation-card.png">Save picture</a> <span class="meta">It uses the theme you have on.</span></p>
+</dialog>
+
+<dialog id="recap-dlg" aria-labelledby="recap-title" class="wide">
+  <div class="dlg-head"><h2 id="recap-title">Year in review</h2>
+    <label class="year-pick"><span class="sr">Year</span><select id="recap-year"></select></label>
+    <button class="icon" id="recap-close" aria-label="Close">✕</button></div>
+  <div id="recap" class="recap"><p class="meta">Adding up your year…</p></div>
+</dialog>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>
+<script src="own.js"></script>
+</body>
+</html>
