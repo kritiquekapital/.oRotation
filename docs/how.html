@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>How .oRotation is built</title>
+<meta name="description" content="The SQL behind every number on .oRotation: how a Spotify listening history becomes prices, indexes, short interest and world markets, written in DuckDB.">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark light;--bg:light-dark(#fff,#131722);--panel:light-dark(#f5f6f8,#1a1e29);--ink:light-dark(#131722,#d9dce3);--mute:light-dark(#5d6371,#8a90a0);--line:light-dark(#e0e3e9,#2a2e39);--accent:light-dark(#2962ff,#4c7dff)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Geist,system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:32px 20px 80px}
+a{color:var(--accent)}
+h1{font-size:32px;line-height:1.15;margin:12px 0 8px}
+h2{font-size:22px;margin:0 0 8px}
+.lede{color:var(--mute);font-size:18px;max-width:640px}
+section{border-top:1px solid var(--line);padding-top:24px;margin-top:28px}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;font:13px/1.55 'Geist Mono',ui-monospace,monospace}
+.c{color:var(--mute)}
+.toc{columns:2;padding-left:20px;color:var(--mute)}
+.back{font-weight:600;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<a class="back" href="index.html">← Back to the market</a>
+<h1>How .oRotation is built</h1>
+<p class="lede">.oRotation treats a Spotify listening history like a stock market. Everything on the site comes from one DuckDB SQL file run by a Python build script. Here is each step in plain English, with the code copied straight from the project.</p>
+<p>The stack: the Spotify Extended Streaming History export (and optionally Last.fm) goes into DuckDB, <code>scripts/metrics.sql</code> turns it into daily prices and metrics, <code>scripts/build.py</code> writes small JSON files, and a static page with no libraries draws the charts. A GitHub Action rebuilds it every day.</p>
+<ul class="toc"><li><a href="#s1">Plays</a></li><li><a href="#s1b">Skips</a></li><li><a href="#s2">One row per artist per day</a></li><li><a href="#s3">Price</a></li><li><a href="#s4">Every other metric</a></li><li><a href="#s5">Co-listening network</a></li><li><a href="#s6">Genre indexes</a></li><li><a href="#s7">Index weights</a></li><li><a href="#regions">World markets</a></li></ul>
+<section id="s1"><h2>Plays</h2><p>Every row in the Spotify export is one track starting. Only listens of 30 seconds or more count as a play, the same line Spotify uses for a stream. Times are moved to Eastern time so a day means your day. Private fields like IP address and username are never selected.</p><pre><code><span class="c">-- 1. plays: real listens only (30 s or more), in Eastern time. Private fields (IP, username) are never selected.</span>
+CREATE OR REPLACE TABLE plays AS
+SELECT
+    (CAST(ts AS TIMESTAMPTZ) AT TIME ZONE &#x27;America/New_York&#x27;)      AS played_at,
+    CAST(played_at AS DATE)                                         AS day,
+    master_metadata_album_artist_name                               AS artist,
+    master_metadata_track_name                                      AS track,
+    ms_played / 60000.0                                             AS minutes
+FROM raw_plays
+WHERE master_metadata_album_artist_name IS NOT NULL
+  AND ms_played &gt;= 30000;</code></pre></section><section id="s1b"><h2>Skips</h2><p>Short interest needs every track start, skips included. A skip is Spotify&#x27;s skipped flag, or the track ending because you pressed next. Last.fm scrobbles are left out here, because Last.fm never records skips and would make skipping look rarer than it is.</p><pre><code><span class="c">-- 1b. starts_day: every time a track started, including skips. A skip is Spotify&#x27;s skipped flag,</span>
+<span class="c">--     or the track ending because you pressed next (reason_end = &#x27;fwdbtn&#x27;).</span>
+CREATE OR REPLACE TABLE starts_day AS
+SELECT master_metadata_album_artist_name AS artist,
+       CAST(CAST(ts AS TIMESTAMPTZ) AT TIME ZONE &#x27;America/New_York&#x27; AS DATE) AS day,
+       COUNT(*) AS starts,
+       COUNT(*) FILTER (WHERE COALESCE(skipped, FALSE) OR reason_end = &#x27;fwdbtn&#x27;) AS skips
+FROM raw_plays
+WHERE master_metadata_album_artist_name IS NOT NULL
+  AND source = &#x27;spotify&#x27;   <span class="c">-- Last.fm scrobbles have no skips, so they&#x27;d make short interest look too low</span>
+GROUP BY 1, 2;</code></pre></section><section id="s2"><h2>One row per artist per day</h2><p>A stock has a price on days nobody trades it, so every artist gets a row for every day from their first play to the end of the data, with zeros on quiet days. That&#x27;s what lets a price fall when you stop listening.</p><pre><code><span class="c">-- 2. artist_day: one row per artist per day from first listen to the last day of data, zeros included,</span>
+<span class="c">--    so a price can decay when you stop listening.</span>
+CREATE OR REPLACE TABLE artist_day AS
+WITH bounds AS (
+    SELECT artist, MIN(day) AS first_day, (SELECT MAX(day) FROM plays) AS last_day
+    FROM plays GROUP BY artist
+),
+calendar AS (
+    SELECT b.artist, CAST(g.d AS DATE) AS day
+    FROM bounds b, generate_series(b.first_day, b.last_day, INTERVAL 1 DAY) AS g(d)
+),
+daily AS (
+    SELECT artist, day, COUNT(*) AS volume, SUM(minutes) AS minutes
+    FROM plays GROUP BY artist, day
+)
+SELECT c.artist, c.day,
+       COALESCE(d.volume, 0)  AS volume,
+       COALESCE(d.minutes, 0) AS minutes,
+       COALESCE(s.starts, 0)  AS starts,
+       COALESCE(s.skips, 0)   AS skips,
+       ROW_NUMBER() OVER (PARTITION BY c.artist ORDER BY c.day) AS rn
+FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);</code></pre></section><section id="s3"><h2>Price</h2><p>Price is a 7-day exponential moving average (EMA) of minutes listened per day: today&#x27;s price is a quarter of today&#x27;s minutes plus three quarters of yesterday&#x27;s price. An EMA depends on yesterday, so it&#x27;s written as a recursive query that walks forward one day at a time.</p><pre><code><span class="c">-- 3. price: 7-day exponential moving average of daily minutes (alpha = 2 / (7 + 1) = 0.25).</span>
+<span class="c">--    An EMA depends on yesterday&#x27;s value, so it is a recursive query.</span>
+CREATE OR REPLACE TABLE prices AS
+WITH RECURSIVE ema AS (
+    SELECT artist, rn, day, volume, minutes, starts, skips, minutes AS price
+    FROM artist_day WHERE rn = 1
+    UNION ALL
+    SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips, 0.25 * a.minutes + 0.75 * e.price
+    FROM artist_day a JOIN ema e ON a.artist = e.artist AND a.rn = e.rn + 1
+)
+SELECT * FROM ema;</code></pre></section><section id="s4"><h2>Every other metric</h2><p>These are window functions: each row looks back over the 30 or 90 days before it. VWAP is price weighted by plays. The 30-day return is left empty when the old price is under 0.5, so a near-zero start doesn&#x27;t print a 10,000% gain. Volatility is how much daily minutes swing compared with their average. Market share is your minutes on an artist over all your minutes. Short interest is skips over starts, once there are 10 starts. The listing tiers and fiery runs (price at least twice the 90-day VWAP for 5 days running) come last.</p><pre><code><span class="c">-- 4. The other metrics, all window functions over the price table.</span>
+CREATE OR REPLACE TABLE metrics AS
+WITH economy AS (
+    SELECT day, SUM(minutes) AS total_minutes FROM artist_day GROUP BY day
+),
+w AS (
+    SELECT p.*,
+        <span class="c">-- VWAP (30-day): price weighted by volume</span>
+        SUM(p.price * p.volume) OVER m30 / NULLIF(SUM(p.volume) OVER m30, 0)        AS vwap_30,
+        SUM(p.price * p.volume) OVER m90 / NULLIF(SUM(p.volume) OVER m90, 0)        AS vwap_90,
+        <span class="c">-- 30-day return (left empty when the old price is under 0.5 min/day, so penny stocks don&#x27;t show 10,000% moves)</span>
+        CASE WHEN LAG(p.price, 30) OVER byday &gt;= 0.5
+             THEN p.price / LAG(p.price, 30) OVER byday - 1 END                     AS return_30,
+        <span class="c">-- Volatility: coefficient of variation of daily minutes over 90 days (lower = steadier fan)</span>
+        STDDEV_POP(p.minutes) OVER m90 / NULLIF(AVG(p.minutes) OVER m90, 0)          AS volatility_90,
+        SUM(p.minutes) OVER m90                                                      AS minutes_90,
+        <span class="c">-- Short interest: share of track starts you skipped over 30 days (needs 10+ starts to count)</span>
+        CASE WHEN SUM(p.starts) OVER m30 &gt;= 10
+             THEN SUM(p.skips) OVER m30 / SUM(p.starts) OVER m30 END                AS short_interest_30,
+        SUM(p.volume)  OVER m90                                                      AS plays_90,
+        SUM(e.total_minutes) OVER m90                                                AS economy_90
+    FROM prices p JOIN economy e USING (day)
+    WINDOW byday AS (PARTITION BY p.artist ORDER BY p.day),
+           m30   AS (PARTITION BY p.artist ORDER BY p.day ROWS BETWEEN 29 PRECEDING AND CURRENT ROW),
+           m90   AS (PARTITION BY p.artist ORDER BY p.day ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
+),
+weeks AS (
+    <span class="c">-- distinct listening weeks in each 90-day window</span>
+    SELECT a.artist, a.day, COUNT(DISTINCT date_trunc(&#x27;week&#x27;, b.day)) AS weeks_90
+    FROM artist_day a JOIN artist_day b
+      ON a.artist = b.artist AND b.day BETWEEN a.day - 89 AND a.day AND b.volume &gt; 0
+    GROUP BY a.artist, a.day
+)
+SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.vwap_30, w.return_30, w.volatility_90,
+       w.minutes_90 / NULLIF(w.economy_90, 0) AS market_share_90,
+       w.minutes_90, w.plays_90, COALESCE(k.weeks_90, 0) AS weeks_90, w.short_interest_30,
+       <span class="c">-- Fiery run: price at least 2x its 90-day VWAP for 5 days in a row</span>
+       MIN(w.price / NULLIF(w.vwap_90, 0)) OVER (PARTITION BY w.artist ORDER BY w.day
+           ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) &gt;= 2 AS fiery,
+       CASE
+           WHEN w.plays_90 = 0 AND w.rn &gt; 90                     THEN &#x27;delisted&#x27;
+           WHEN w.minutes_90 &gt;= 60 AND COALESCE(k.weeks_90, 0) &gt;= 3 THEN &#x27;listed&#x27;
+           ELSE &#x27;otc&#x27;
+       END AS tier
+FROM w LEFT JOIN weeks k USING (artist, day);</code></pre></section><section id="s5"><h2>Co-listening network</h2><p>Two artists are connected each time you play them back to back, less than 30 minutes apart. The count becomes the line&#x27;s weight in the Network tab.</p><pre><code><span class="c">-- 5. Co-listening edges for the node view: two artists played back to back, under 30 minutes apart.</span>
+CREATE OR REPLACE TABLE edges AS
+WITH seq AS (
+    SELECT artist, played_at,
+           LAG(artist)    OVER (ORDER BY played_at) AS prev_artist,
+           LAG(played_at) OVER (ORDER BY played_at) AS prev_at
+    FROM plays
+)
+SELECT LEAST(artist, prev_artist) AS a, GREATEST(artist, prev_artist) AS b, COUNT(*) AS weight
+FROM seq
+WHERE prev_artist IS NOT NULL AND artist &lt;&gt; prev_artist
+  AND played_at - prev_at &lt; INTERVAL 30 MINUTE
+GROUP BY 1, 2;</code></pre></section><section id="s6"><h2>Genre indexes</h2><p>An index adds up its members&#x27; prices each day, like a market cap, then rescales so its first 30 days with listening average 100, the way a stock index picks a base period. The total market index does the same with every artist.</p><pre><code><span class="c">-- 6. Genre indexes (ETFs) and a total-market index.</span>
+<span class="c">--    An index&#x27;s &quot;cap&quot; is the sum of its members&#x27; prices. Its level is that cap rebased so the</span>
+<span class="c">--    average of its first 30 days with listening = 100, like a stock index&#x27;s base period.</span>
+<span class="c">--    artist_info(artist, ticker, genre) comes from data/artists.csv (build.py loads it).</span>
+CREATE OR REPLACE TABLE index_day AS
+WITH tagged AS (
+    SELECT m.*, COALESCE(i.genre, &#x27;Untagged&#x27;) AS genre
+    FROM metrics m LEFT JOIN artist_info i USING (artist)
+),
+caps AS (
+    SELECT genre AS idx, day, SUM(price) AS cap, SUM(volume) AS volume, SUM(minutes) AS minutes,
+           COUNT(*) FILTER (WHERE tier &lt;&gt; &#x27;delisted&#x27;) AS members
+    FROM tagged GROUP BY genre, day
+    UNION ALL
+    SELECT &#x27;Total market&#x27;, day, SUM(price), SUM(volume), SUM(minutes),
+           COUNT(*) FILTER (WHERE tier &lt;&gt; &#x27;delisted&#x27;)
+    FROM tagged GROUP BY day
+),
+base AS (
+    SELECT idx, AVG(cap) AS base_cap FROM (
+        SELECT idx, cap, ROW_NUMBER() OVER (PARTITION BY idx ORDER BY day) AS k
+        FROM caps WHERE cap &gt; 0
+    ) WHERE k &lt;= 30 GROUP BY idx
+),
+levels AS (
+    SELECT c.*, 100 * c.cap / b.base_cap AS level
+    FROM caps c JOIN base b USING (idx)
+)
+SELECT *,
+    SUM(level * volume) OVER m30 / NULLIF(SUM(volume) OVER m30, 0) AS vwap_30,
+    level / NULLIF(LAG(level, 30) OVER (PARTITION BY idx ORDER BY day), 0) - 1 AS return_30
+FROM levels
+WINDOW m30 AS (PARTITION BY idx ORDER BY day ROWS BETWEEN 29 PRECEDING AND CURRENT ROW);</code></pre></section><section id="s7"><h2>Index weights</h2><p>Each artist&#x27;s share of their genre&#x27;s listening over the last 90 days, shown as the weight in Holdings.</p><pre><code><span class="c">-- 7. Each artist&#x27;s weight in its genre index over the last 90 days.</span>
+CREATE OR REPLACE TABLE index_weights AS
+WITH last AS (SELECT MAX(day) AS day FROM metrics)
+SELECT m.artist, COALESCE(i.genre, &#x27;Untagged&#x27;) AS genre,
+       m.minutes_90 / NULLIF(SUM(m.minutes_90) OVER (PARTITION BY COALESCE(i.genre, &#x27;Untagged&#x27;)), 0) AS weight
+FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</code></pre></section><section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into nine regional exchanges. A regional index follows the same rules as a genre index. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors' own data.</p><pre><code>def region_indexes(artists, rows_by_name, days, rnd):
+    <span class="c">&quot;&quot;&quot;artists: built artist dicts (with &#x27;country&#x27;); rows_by_name: name -&gt; [(day, price, volume, ...)];
+    days: every day in the market. Same rules as the genre indexes: the sum of member prices,
+    rebased so the first 30 days with listening average 100, with a 30-day VWAP.&quot;&quot;&quot;</span>
+    out = []
+    pos = {d: i for i, d in enumerate(days)}
+    for t, (city, region, _) in REGIONS.items():
+        members = [a for a in artists if REGION_OF.get(a.get(&quot;country&quot;)) == t]
+        if not members:
+            continue
+        n = len(days)
+        cap, vol, mins = [0.0] * n, [0] * n, [0.0] * n
+        for a in members:
+            for row in rows_by_name[a[&quot;name&quot;]]:
+                i = pos[row[0]]
+                cap[i] += row[1] or 0; vol[i] += row[2] or 0; mins[i] += row[4] or 0
+        first = [c for c in cap if c &gt; 0][:30]
+        base = (sum(first) / len(first)) if first else 1
+        series = []
+        for i in range(n):
+            lv = 100 * cap[i] / base
+            lo = max(0, i - 29)
+            v = sum(vol[lo:i + 1])
+            pv = sum(100 * cap[k] / base * vol[k] for k in range(lo, i + 1))
+            series.append([days[i], rnd(lv, 2), vol[i], rnd(pv / v, 2) if v else None, rnd(mins[i], 1)])
+        last, lag = series[-1][1], (series[-31][1] if n &gt; 30 else None)
+        out.append({
+            &quot;name&quot;: f&quot;{city} · {region}&quot;, &quot;genre&quot;: region, &quot;city&quot;: city, &quot;ticker&quot;: t, &quot;region&quot;: True,
+            &quot;countries&quot;: sorted({a[&quot;country&quot;] for a in members}),
+            &quot;members&quot;: [a[&quot;ticker&quot;] for a in sorted(members, key=lambda a: -(a[&quot;latest&quot;][&quot;market_share_90&quot;] or 0))],
+            &quot;latest&quot;: {&quot;level&quot;: last, &quot;return_30&quot;: rnd(last / lag - 1) if lag else None, &quot;vwap_30&quot;: series[-1][3],
+                       &quot;members&quot;: sum(1 for a in members if a[&quot;latest&quot;][&quot;tier&quot;] != &quot;delisted&quot;)},
+            &quot;series&quot;: series,
+        })
+    return out</code></pre></section>
+<p style="margin-top:40px"><a class="back" href="index.html">← Back to the market</a></p>
+</main>
+</body>
+</html>
