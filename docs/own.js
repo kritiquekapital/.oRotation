@@ -7,9 +7,42 @@ const E = window.TickerEngine;
 const JSZIP = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
 let spotifyPlays = [];
 let countries = {};   // known artists' home countries, for the world markets (from this site, not the internet)
-// The global demo files may be left off the site; hide its buttons when they aren't there.
-fetch('demo/global_artists.json', {method: 'HEAD'}).then(r => { if (!r.ok) document.documentElement.classList.add('no-demo'); }).catch(() => document.documentElement.classList.add('no-demo'));
-fetch('data/countries.json').then(r => r.ok ? r.json() : {}).then(c => { countries = c; }).catch(() => {});
+fetch('data/countries.json').then(r => r.ok ? r.json() : {}).then(c => { countries = {...countries, ...c}; }).catch(() => {});
+
+// ---------- the built-in sample market: sample.json.gz (made by scripts/make_sample.py) ----------
+// ~130 widely streamed artists, their best-known songs and real release days, with made-up listening.
+let samplePromise = null;
+function readSample() {
+  samplePromise = samplePromise || (async () => {
+    const r = await fetch('sample.json.gz');
+    if (!r.ok) throw new Error(`sample file ${r.status}`);
+    let bytes = new Uint8Array(await r.arrayBuffer());
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {   // still gzipped (some servers unpack it on the way, some don't)
+      bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    }
+    const d = JSON.parse(new TextDecoder().decode(bytes));
+    const plays = [], P = d.plays, A = d.artists;
+    for (let i = 0, t = d.start; i < P.length; i += 3) {
+      t += P[i];
+      const a = A[P[i + 1] >> 3];
+      plays.push({t: t * 1000, artist: a[0], track: a[3][P[i + 1] & 7], ms: (P[i + 2] >> 1) * 1000, skipped: (P[i + 2] & 1) === 1, src: 'spotify'});
+    }
+    const genres = {}, cc = {}, releases = {};
+    for (const [name, genre, country] of A) { genres[name] = genre; cc[name] = country; }
+    for (const [ai, day, title, type] of d.releases) (releases[A[ai][0]] = releases[A[ai][0]] || []).push([day, title, type]);
+    countries = {...cc, ...countries};   // known home countries help the world map for your own data too
+    return {plays, genres, countries: cc, releases, label: `sample data: ${A.length} popular artists, made-up listening`};
+  })();
+  samplePromise.catch(() => { samplePromise = null; });
+  return samplePromise;
+}
+async function buildSample() {
+  const s = await readSample();
+  const {market, files} = E.build(s.plays, {genres: s.genres, countries: s.countries, releases: s.releases});
+  return {market, files, label: s.label};
+}
+window.RotationSample = {build: buildSample};
+readSample().catch(() => document.documentElement.classList.add('no-demo'));   // no sample on the site: hide its buttons
 
 function loadScript(src) {
   return new Promise((ok, fail) => {
@@ -75,21 +108,17 @@ const drop = $('drop');
 ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
 
-// ---------- the global demo: 99 artists from around the world, made-up listening ----------
+// ---------- "Try the sample market" buttons ----------
 async function loadDemo() {
   try {
-    status('Loading the global demo…');
-    const [demo, info] = await Promise.all([fetch('demo/global_plays.json').then(r => r.json()), fetch('demo/global_artists.json').then(r => r.json())]);
-    // flat list: seconds since the previous play, artist index, seconds played, skipped
-    const plays = [], P = demo.plays;
-    for (let i = 0, t = 0; i < P.length; i += 4) {
-      t += P[i];
-      plays.push({t: t * 1000, artist: demo.artists[P[i + 1]], ms: P[i + 2] * 1000, skipped: P[i + 3] === 1, src: 'spotify'});
-    }
-    const genres = {}, tickers = {};
-    for (const [a, v] of Object.entries(info)) { genres[a] = v.genre; tickers[a] = v.ticker; }
-    await show(plays, 'global demo: 99 artists, made-up listening', genres, false, tickers);
-  } catch (e) { status(`Couldn't load the demo: ${e.message}`); }
+    status('Building the sample market…');
+    await new Promise(r => setTimeout(r, 30));
+    const {market, files, label} = await buildSample();
+    window.Ticker.load(market, files, label);
+    $('own-reset').hidden = window.Ticker.siteMarket === false;   // nothing else to go back to
+    status(`Done: ${market.artists.length} artists. The listening is made up.`);
+    setTimeout(() => { const d = $('own-dlg'); if (d && d.open) d.close(); }, 1200);
+  } catch (e) { status(`Couldn't load the sample: ${e.message}`); }
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-demo]')) { const d = $('own-dlg'); if (d && !d.open && d.showModal) d.showModal(); loadDemo(); } });
 
@@ -138,7 +167,7 @@ $('lfm-go').addEventListener('click', async () => {
       pages = +(d.recenttracks?.['@attr']?.totalPages || 1);
       let tracks = d.recenttracks?.track || [];
       if (!Array.isArray(tracks)) tracks = [tracks];
-      for (const t of tracks) if (t.date && t['@attr']?.nowplaying !== 'true') scrobbles.push({uts: +t.date.uts, artist: t.artist?.['#text']});
+      for (const t of tracks) if (t.date && t['@attr']?.nowplaying !== 'true') scrobbles.push({uts: +t.date.uts, artist: t.artist?.['#text'], track: t.name});
       status(`Downloading scrobbles: page ${page} of ${pages}…`);
       page++;
       await new Promise(r => setTimeout(r, 220));   // stays under Last.fm's request limit
@@ -157,9 +186,8 @@ $('lfm-go').addEventListener('click', async () => {
 
 $('own-reset').addEventListener('click', () => {
   spotifyPlays = [];
-  if (window.Ticker.siteMarket === false) { location.reload(); return; }   // nothing published to go back to
   window.Ticker.reload();
   $('own-reset').hidden = true;
-  status('Back on the demo market.');
+  status(window.Ticker.siteMarket === false ? 'Back on the sample market.' : 'Back on the site market.');
 });
 }

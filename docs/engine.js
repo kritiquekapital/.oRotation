@@ -1,6 +1,7 @@
 // Rotation engine: the same market math as scripts/metrics.sql and scripts/news.py,
 // written in plain JavaScript so a visitor's own data is processed only in their browser.
-// Input: plays [{t: epoch ms, artist, ms, skipped, src: 'spotify' | 'lastfm'}].
+// Input: plays [{t: epoch ms, artist, ms, skipped, src: 'spotify' | 'lastfm', track (optional)}].
+// opts.releases: {artist: [[day, title, type]]} for earnings days and the release calendar.
 // Output: {market, files} shaped like docs/data/market.json and docs/data/artists/<TICKER>.json.
 (function (root) {
 const DAY = 864e5;
@@ -50,7 +51,7 @@ function build(plays, opts = {}) {
 
   // per artist: day -> [volume, minutes, starts, skips]
   const per = new Map();
-  const real = [];
+  const real = [], songs = new Map();   // artist -> track -> real plays
   let lastDay = -Infinity;
   for (const p of plays) {
     if (!p.artist) continue;
@@ -58,7 +59,10 @@ function build(plays, opts = {}) {
     let m = per.get(p.artist); if (!m) per.set(p.artist, m = new Map());
     let c = m.get(d); if (!c) m.set(d, c = [0, 0, 0, 0]);
     if (p.src === 'spotify') { c[2]++; if (p.skipped) c[3]++; }
-    if (p.ms >= 30000) { c[0]++; c[1] += p.ms / 60000; real.push(p); if (d > lastDay) lastDay = d; }
+    if (p.ms >= 30000) {
+      c[0]++; c[1] += p.ms / 60000; real.push(p); if (d > lastDay) lastDay = d;
+      if (p.track) { let s = songs.get(p.artist); if (!s) songs.set(p.artist, s = new Map()); s.set(p.track, (s.get(p.track) || 0) + 1); }
+    }
   }
   // artists only count once they have a real (30 s+) play
   const names = [...per.keys()].filter(a => [...per.get(a).values()].some(c => c[0] > 0)).sort();
@@ -119,7 +123,7 @@ function build(plays, opts = {}) {
   const genreTotal = {};
   for (const a of names) genreTotal[genres[a]] = (genreTotal[genres[a]] || 0) + m90Last(a);
 
-  const feed = [];
+  const feed = [], calendar = [];
   for (const a of names) {
     const rows = rowsBy[a], last = rows.at(-1);
     const art = {
@@ -132,12 +136,20 @@ function build(plays, opts = {}) {
     const cc = (opts.countries || {})[a];
     if (cc) { art.country = cc; art.region = REGION_OF[cc] || null; }
     artists.push(art);
+    const rel = [...((opts.releases || {})[a] || [])].sort((p, q) => p[0].localeCompare(q[0]));
+    const priceOn = Object.fromEntries(rows.map(x => [x[0], x[1]]));
+    for (const [day, title, type] of rel) {   // the release calendar: each drop and how the price moved two weeks later
+      const before = priceOn[iso(dayNum(day) - 1)], after = priceOn[iso(dayNum(day) + 14)];
+      calendar.push({day, ticker: art.ticker, title, type, move_14: before >= 0.5 && after != null ? r3(after / before - 1) : null});
+    }
     files[art.ticker] = {
       series: rows.map(x => [x[0], r3(x[1]), x[2], r3(x[3]), r3(x[4], 1), r3(x[5])]),
       fiery_days: rows.filter(x => x[7]).map(x => x[0]),
-      releases: [],
+      releases: rel.map(([day, title, type]) => ({day, title, type})),
     };
-    feed.push(...artistNews(art, rows.map(x => x.slice(0, 8))));
+    const tr = songs.get(a);
+    if (tr) files[art.ticker].top_tracks = [...tr].sort((p, q) => q[1] - p[1]).slice(0, 5);
+    feed.push(...artistNews(art, rows.map(x => x.slice(0, 8)), rel));
   }
 
   // indexes: sum of member prices, rebased so the first 30 days with listening average 100
@@ -207,12 +219,13 @@ function build(plays, opts = {}) {
   const eco = [...economy].map((m, i) => [iso(firstDay + i), r3(m, 1)]);
   feed.push(...economyNews(eco));
   feed.sort((p, q) => (q.day + q.ticker + q.kind + q.text).localeCompare(p.day + p.ticker + p.kind + p.text));
-  return {market: {as_of: iso(lastDay), economy: eco, indexes, regions, artists, edges, news: feed}, files};
+  calendar.sort((p, q) => (q.day + q.ticker).localeCompare(p.day + p.ticker));
+  return {market: {as_of: iso(lastDay), economy: eco, indexes, regions, releases: calendar, artists, edges, news: feed}, files};
 }
 
 // ---------- news (same rules as scripts/news.py) ----------
 const gap = (a, b) => dayNum(b) - dayNum(a);
-function artistNews(a, rows) {
+function artistNews(a, rows, releases = []) {
   const t = a.ticker, out = [], add = (day, kind, text) => out.push({day, ticker: t, kind, text});
   add(rows[0][0], 'ipo', `${a.name} (${t}) starts trading` + (rows[0][6] === 'otc' ? ' on the penny-stock board' : ''));
   let runMax = 0, lastAth = null, lastMove = null, lastPlay = rows[0][0], siHigh = false;
@@ -240,6 +253,16 @@ function artistNews(a, rows) {
       runMax = price;
     }
   });
+  const days = rows.map(r => r[0]);
+  for (const [rday, title, kind] of releases) {   // same as news.py
+    if (rday < days[0] || rday > days.at(-1)) continue;
+    add(rday, 'release', `Earnings day: ${a.name} releases ${title} (${String(kind || 'Album').toLowerCase()})`);
+    const i0 = days.indexOf(rday), before = rows[Math.max(0, i0 - 1)][1], ai = i0 + 14;
+    if (i0 >= 0 && ai < rows.length && before >= 0.5) {
+      const move = rows[ai][1] / before - 1;
+      add(days[ai], 'reaction', `${t} is ${move >= 0 ? 'up' : 'down'} ${Math.round(Math.abs(move) * 100)}% two weeks after ${title}`);
+    }
+  }
   return out;
 }
 function indexNews(x, rows) {
@@ -274,7 +297,7 @@ function fromSpotifyJson(list) {
   for (const r of list) {
     const artist = r.master_metadata_album_artist_name;
     if (!artist || !r.ts) continue;   // podcasts and audiobooks have no artist
-    out.push({t: Date.parse(r.ts), artist, ms: +r.ms_played || 0, skipped: !!r.skipped || r.reason_end === 'fwdbtn', src: 'spotify'});
+    out.push({t: Date.parse(r.ts), artist, track: r.master_metadata_track_name || undefined, ms: +r.ms_played || 0, skipped: !!r.skipped || r.reason_end === 'fwdbtn', src: 'spotify'});
   }
   return out;
 }
@@ -284,7 +307,7 @@ function fromLastfm(scrobbles, spotifyPlays = []) {
   const lens = {};
   for (const p of spotifyPlays) if (p.ms >= 30000) (lens[p.artist] = lens[p.artist] || []).push(p.ms);
   const typical = a => { const l = lens[a]; if (!l) return 210000; l.sort((x, y) => x - y); return l[Math.floor(l.length / 2)]; };
-  return scrobbles.filter(s => s.uts * 1000 > cutoff).map(s => ({t: s.uts * 1000, artist: s.artist, ms: typical(s.artist), skipped: false, src: 'lastfm'}));
+  return scrobbles.filter(s => s.uts * 1000 > cutoff).map(s => ({t: s.uts * 1000, artist: s.artist, track: s.track, ms: typical(s.artist), skipped: false, src: 'lastfm'}));
 }
 
 root.TickerEngine = {build, fromSpotifyJson, fromLastfm, REGIONS, REGION_OF};

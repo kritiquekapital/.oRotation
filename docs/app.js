@@ -86,14 +86,26 @@ probe.style.display = 'none';
 document.body.append(probe);
 const cssColor = v => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
 
-fetch('data/market.json')
-  .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-  .then(d => start(d))
-  .catch(() => emptyMarket());
+// The site's market: data/market.json when the real build is published, else the built-in sample
+// (sample.json.gz, built in the browser by own.js), else an empty page that points to "Use my data".
+function loadSiteMarket() {
+  return fetch('data/market.json')
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(d => { window.Ticker.siteMarket = true; $('own-reset').textContent = 'Back to the main market'; start(d); })
+    .catch(async () => {
+      window.Ticker.siteMarket = false;
+      $('own-reset').textContent = 'Back to the sample market';
+      try {
+        if (!window.RotationSample) await new Promise(r => window.addEventListener('load', r, {once: true}));
+        const {market, files, label} = await window.RotationSample.build();
+        document.documentElement.classList.remove('no-market');
+        start(market, files, label);
+      } catch (e) { console.error(e); emptyMarket(); }
+    });
+}
 
-// No market file on the site yet (the sample data is held back): say so and point to "Use my data".
+// No market and no sample on the site: say so and point to "Use my data".
 function emptyMarket() {
-  window.Ticker.siteMarket = false;
   document.documentElement.classList.add('no-market');
   $('own-reset').textContent = 'Clear my data';
   $('name').textContent = 'Market opens soon';
@@ -130,7 +142,8 @@ function start(data, files, label) {
   const fromHash = M.byTicker[location.hash.slice(1).toUpperCase()];
   openTicker((fromHash || M.indexes[0]).ticker);
 }
-window.Ticker = {load: (market, files, label) => { document.documentElement.classList.remove('no-market'); start(market, files, label); }, reload: () => fetch('data/market.json').then(r => r.json()).then(d => start(d))};
+window.Ticker = {load: (market, files, label) => { document.documentElement.classList.remove('no-market'); start(market, files, label); }, reload: () => loadSiteMarket()};
+loadSiteMarket();
 
 // ---------- opening a ticker ----------
 async function openTicker(ticker) {
@@ -187,6 +200,7 @@ async function openTicker(ticker) {
     [w('Market share (90D)', 'Share of your listening (90D)'), L.market_share_90 == null ? '–' : (L.market_share_90 * 100).toFixed(1) + '%'],
     [w('Short interest (skips)', 'Skip rate (30D)'), L.short_interest_30 == null ? '–' : (L.short_interest_30 * 100).toFixed(0) + '%'],
     [w(`Alpha vs $${a.index} (30D)`, `vs ${a.genre} (30D)`), `<span class="${cls(L.alpha_30)}">${pct(L.alpha_30)}</span>`],
+    ...(cache[ticker] && cache[ticker].top_tracks ? [[w('Top holdings (songs)', 'Top songs'), cache[ticker].top_tracks.slice(0, 3).map(([t, n]) => `${esc(t)} <small>${n}</small>`).join('<br>')]] : []),
   ]);
   drawMembers();
   newsShown = 30;
@@ -695,7 +709,7 @@ function drawWorld() {
   const missing = M.artists.filter(a => !a.country).length;
   $('world-note').innerHTML = (pairs.length ? `A pair is how many hours you spend with the first region for every hour with ${esc(MUSIC() ? base.city : base.ticker)}, with its 30-day change. ` : '') +
     (missing ? `${missing} ${missing === 1 ? 'artist has' : 'artists have'} no home country yet. ` : '') +
-    (M.regions.length < 5 ? 'This market is mostly one or two regions. <button class="link" data-demo>Try the global demo</button> for a fuller map.' : '');
+    (M.regions.length < 5 ? 'This market is mostly one or two regions. <button class="link" data-demo>Try the sample market</button> for a fuller map.' : '');
 }
 $('map').addEventListener('click', e => { const r = e.target.closest('rect.on'); if (r) openTicker(r.dataset.t); });
 $('map').addEventListener('keydown', e => { const r = e.target.closest('rect.on'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openTicker(r.dataset.t); } });
