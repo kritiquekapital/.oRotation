@@ -126,6 +126,18 @@ if ifile.exists():
             if re.fullmatch(r"#[0-9a-fA-F]{6}", (row.get("color") or "").strip()):
                 colors[row["artist"]] = row["color"].strip().lower()
 artists, feed, artist_rows = [], [], {}
+# The song behind each day: for every artist and day, the track you played the most minutes of,
+# and each artist's five most played tracks. Days or plays with no track name are skipped.
+day_song, top_tracks = {}, {}
+for artist, day, track, mins in con.execute("""SELECT artist, strftime(day, '%Y-%m-%d'), track, SUM(minutes)
+                                              FROM plays WHERE track IS NOT NULL AND track <> '' GROUP BY 1, 2, 3""").fetchall():
+    best = day_song.setdefault(artist, {})
+    if day not in best or mins > best[day][1] or (mins == best[day][1] and track < best[day][0]):
+        best[day] = (track, mins)
+for artist, track, n in con.execute("""SELECT artist, track, COUNT(*) FROM plays WHERE track IS NOT NULL AND track <> ''
+                                       GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2""").fetchall():
+    if len(top_tracks.setdefault(artist, [])) < 5:
+        top_tracks[artist].append([track, n])
 countries = regions.load_countries(ROOT)
 calendar = []
 for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'Untagged')
@@ -162,11 +174,22 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
                          "move_14": r(after / before - 1) if before and after is not None and before >= 0.5 else None})
     feed += news.artist_news(a, [x[:8] for x in rows], rel)
     # day, price, volume, vwap_30, minutes, short interest
-    (art_dir / f"{ticker}.json").write_text(json.dumps({
+    out = {
         "series": [[d, r(p), v, r(w), r(m, 1), r(si)] for d, p, v, w, m, si, *_ in rows],
         "fiery_days": [x[0] for x in rows if x[7]],
         "releases": [{"day": d, "title": t, "type": k} for d, t, k in rel],
-    }, separators=(",", ":")))
+    }
+    if name in day_song:   # songs: each day's top track as a number into a short list of names, to keep the file small
+        counts = {}
+        for t, _ in day_song[name].values():
+            counts[t] = counts.get(t, 0) + 1
+        songs = sorted(counts, key=lambda t: (-counts[t], t))
+        num_of = {t: i for i, t in enumerate(songs)}
+        out["songs"] = songs
+        out["song_day"] = {d: num_of[t] for d, (t, _) in sorted(day_song[name].items())}
+    if name in top_tracks:
+        out["top_tracks"] = top_tracks[name]
+    (art_dir / f"{ticker}.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
 
 indexes = []
 for (idx,) in con.execute("SELECT DISTINCT idx FROM index_day ORDER BY idx = 'Total market' DESC, idx").fetchall():
@@ -213,3 +236,10 @@ edges = con.execute("SELECT a, b, weight FROM edges ORDER BY weight DESC, a, b")
 }, separators=(",", ":")))
 size = (out_dir / "market.json").stat().st_size // 1024
 print(f"{len(artists)} artists, {len(indexes)} indexes, {len(region_idx)} regions, {len(edges)} edges, {len(feed)} news items; market.json {size} KB")
+
+# the picture that shows when the link is shared (docs/og.png); skipped without Pillow
+try:
+    import make_share
+    make_share.main(ROOT)
+except ImportError as e:
+    print(f"share image skipped ({e}); install Pillow to draw it")
