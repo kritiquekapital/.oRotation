@@ -31,14 +31,14 @@ function readSample() {
     for (const [name, genre, country] of A) { genres[name] = genre; cc[name] = country; }
     for (const [ai, day, title, type] of d.releases) (releases[A[ai][0]] = releases[A[ai][0]] || []).push([day, title, type]);
     countries = {...cc, ...countries};   // known home countries help the world map for your own data too
-    return {plays, genres, countries: cc, releases, label: `sample data: ${A.length} popular artists, made-up listening`};
+    return {plays, genres, countries: cc, releases, tickers: d.tickers || {}, label: `sample data: ${A.length} popular artists, made-up listening`};
   })();
   samplePromise.catch(() => { samplePromise = null; });
   return samplePromise;
 }
 async function buildSample() {
   const s = await readSample();
-  const {market, files} = E.build(s.plays, {genres: s.genres, countries: s.countries, releases: s.releases});
+  const {market, files} = E.build(s.plays, {genres: s.genres, tickers: s.tickers, countries: s.countries, releases: s.releases});
   return {market, files, label: s.label};
 }
 window.RotationSample = {build: buildSample};
