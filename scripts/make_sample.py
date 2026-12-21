@@ -1,8 +1,8 @@
 """Make Rotation's built-in sample market: docs/sample.json.gz, one small file the page loads by
 itself when there's no data/market.json yet (and behind the "Try the sample market" button).
 
-About 130 widely streamed artists from 19 genres and all 9 world regions, each with a few of
-their best-known songs, plus real album release days from 2024-2026. The listening is made up:
+About 190 widely known artists from 21 genres and all 9 world regions (today's hits, all-time
+greats, a hyperpop corner), each with a few of their best-known songs, plus real album release days from 2024-2026. The listening is made up:
 nobody's real history, and nothing about you.
 
 Run from the project folder:   python3 scripts/make_sample.py
@@ -46,6 +46,14 @@ CATALOG = {
         ("Tate McRae", "CA", ["greedy", "Sports car", "you broke me first"]),
         ("Lorde", "NZ", ["Royals", "Green Light", "What Was That"]),
         ("Kylie Minogue", "AU", ["Padam Padam", "Can't Get You Out of My Head", "Spinning Around"]),
+        ("Michael Jackson", "US", ["Billie Jean", "Beat It", "Thriller"]),
+        ("Madonna", "US", ["Like a Prayer", "Vogue", "Hung Up"]),
+        ("Whitney Houston", "US", ["I Wanna Dance with Somebody (Who Loves Me)", "I Will Always Love You", "How Will I Know"]),
+        ("ABBA", "SE", ["Dancing Queen", "Mamma Mia", "The Winner Takes It All"]),
+        ("Rihanna", "BB", ["Umbrella", "Diamonds", "Work"]),
+        ("Britney Spears", "US", ["...Baby One More Time", "Toxic", "Oops!...I Did It Again"]),
+        ("Elton John", "GB", ["Rocket Man (I Think It's Going to Be a Long, Long Time)", "Tiny Dancer", "Your Song"]),
+        ("Katy Perry", "US", ["Firework", "Roar", "Teenage Dream"]),
     ],
     "Hip-hop": [
         ("Drake", "CA", ["God's Plan", "One Dance", "Hotline Bling"]),
@@ -56,6 +64,10 @@ CATALOG = {
         ("Tyler, The Creator", "US", ["EARFQUAKE", "See You Again", "Sticky"]),
         ("J. Cole", "US", ["No Role Modelz", "MIDDLE CHILD", "Wet Dreamz"]),
         ("Doechii", "US", ["Anxiety", "DENIAL IS A RIVER", "Nissan Altima"]),
+        ("2Pac", "US", ["California Love", "Changes", "Hit 'Em Up"]),
+        ("The Notorious B.I.G.", "US", ["Juicy", "Big Poppa", "Hypnotize"]),
+        ("Nicki Minaj", "TT", ["Super Bass", "Starships", "Anaconda"]),
+        ("Missy Elliott", "US", ["Get Ur Freak On", "Work It", "Lose Control"]),
     ],
     "Latin": [
         ("Bad Bunny", "PR", ["DtMF", "Tití Me Preguntó", "BAILE INoLVIDABLE"]),
@@ -65,6 +77,9 @@ CATALOG = {
         ("Feid", "CO", ["Classy 101", "LUNA", "Normal"]),
         ("J Balvin", "CO", ["Mi Gente", "Ginza", "In Da Getto"]),
         ("ROSALÍA", "ES", ["DESPECHÁ", "MALAMENTE", "Berghain"]),
+        ("Daddy Yankee", "PR", ["Gasolina", "Con Calma", "Dura"]),
+        ("Selena", "US", ["Como La Flor", "Bidi Bidi Bom Bom", "Amor Prohibido"]),
+        ("Rauw Alejandro", "PR", ["Todo de Ti", "Desesperados", "Touching The Sky"]),
     ],
     "R&B": [
         ("SZA", "US", ["Kill Bill", "Snooze", "Saturn"]),
@@ -72,6 +87,11 @@ CATALOG = {
         ("Frank Ocean", "US", ["Pink + White", "Nights", "Thinkin Bout You"]),
         ("Chris Brown", "US", ["Under the Influence", "With You", "Residuals"]),
         ("Steve Lacy", "US", ["Bad Habit", "Dark Red", "Infrunami"]),
+        ("Stevie Wonder", "US", ["Superstition", "Isn't She Lovely", "Sir Duke"]),
+        ("Marvin Gaye", "US", ["What's Going On", "Let's Get It On", "Sexual Healing"]),
+        ("Aretha Franklin", "US", ["Respect", "(You Make Me Feel Like) A Natural Woman", "Think"]),
+        ("Usher", "US", ["Yeah!", "Burn", "OMG"]),
+        ("Alicia Keys", "US", ["Fallin'", "No One", "If I Ain't Got You"]),
     ],
     "K-pop": [
         ("BTS", "KR", ["Dynamite", "Butter", "Spring Day"]),
@@ -81,6 +101,9 @@ CATALOG = {
         ("NewJeans", "KR", ["Super Shy", "Ditto", "Hype Boy"]),
         ("TWICE", "KR", ["TT", "Strategy", "What is Love?"]),
         ("SEVENTEEN", "KR", ["Super", "God of Music", "HOT"]),
+        ("aespa", "KR", ["Supernova", "Whiplash", "Next Level"]),
+        ("IVE", "KR", ["I AM", "LOVE DIVE", "After LIKE"]),
+        ("Jung Kook", "KR", ["Seven", "Standing Next to You", "3D"]),
     ],
     "Rock": [
         ("Coldplay", "GB", ["Yellow", "Viva La Vida", "The Scientist"]),
@@ -93,6 +116,13 @@ CATALOG = {
         ("AC/DC", "AU", ["Highway to Hell", "Back In Black", "Thunderstruck"]),
         ("Måneskin", "IT", ["Beggin'", "I WANNA BE YOUR SLAVE", "ZITTI E BUONI"]),
         ("Rammstein", "DE", ["Du hast", "Sonne", "Deutschland"]),
+        ("Nirvana", "US", ["Smells Like Teen Spirit", "Come As You Are", "Heart-Shaped Box"]),
+        ("Led Zeppelin", "GB", ["Stairway to Heaven", "Whole Lotta Love", "Immigrant Song"]),
+        ("Pink Floyd", "GB", ["Wish You Were Here", "Comfortably Numb", "Money"]),
+        ("The Rolling Stones", "GB", ["Paint It, Black", "(I Can't Get No) Satisfaction", "Gimme Shelter"]),
+        ("David Bowie", "GB", ["Heroes", "Space Oddity", "Starman"]),
+        ("Fleetwood Mac", "US", ["Dreams", "Landslide", "Go Your Own Way"]),
+        ("Elvis Presley", "US", ["Can't Help Falling in Love", "Jailhouse Rock", "Suspicious Minds"]),
     ],
     "Indie": [
         ("Arctic Monkeys", "GB", ["Do I Wanna Know?", "505", "I Wanna Be Yours"]),
@@ -104,6 +134,7 @@ CATALOG = {
         ("Gracie Abrams", "US", ["That's So True", "I Love You, I'm Sorry", "Close To You"]),
         ("Djo", "US", ["End of Beginning", "Chateau (Feel Alright)", "Basic Being Basic"]),
         ("Mitski", "US", ["My Love Mine All Mine", "Washing Machine Heart", "Nobody"]),
+        ("Gorillaz", "GB", ["Feel Good Inc.", "Clint Eastwood", "On Melancholy Hill"]),
     ],
     "Country": [
         ("Morgan Wallen", "US", ["Last Night", "Whiskey Glasses", "I'm The Problem"]),
@@ -112,6 +143,8 @@ CATALOG = {
         ("Shaboozey", "US", ["A Bar Song (Tipsy)", "Good News", "Highway"]),
         ("Chris Stapleton", "US", ["Tennessee Whiskey", "White Horse", "Starting Over"]),
         ("Keith Urban", "AU", ["Somebody Like You", "Blue Ain't Your Color", "Wasted Time"]),
+        ("Johnny Cash", "US", ["Ring of Fire", "Hurt", "Folsom Prison Blues"]),
+        ("Dolly Parton", "US", ["Jolene", "9 to 5", "I Will Always Love You"]),
     ],
     "Afrobeats": [
         ("Burna Boy", "NG", ["Last Last", "Ye", "City Boys"]),
@@ -122,6 +155,7 @@ CATALOG = {
         ("Asake", "NG", ["Lonely At The Top", "Terminator", "Sungba"]),
         ("Ayra Starr", "NG", ["Rush", "Commas", "Sability"]),
         ("Davido", "NG", ["FALL", "UNAVAILABLE", "With You"]),
+        ("Fela Kuti", "NG", ["Water No Get Enemy", "Zombie", "Lady"]),
     ],
     "Electronic": [
         ("Calvin Harris", "GB", ["Summer", "One Kiss", "This Is What You Came For"]),
@@ -130,6 +164,9 @@ CATALOG = {
         ("Daft Punk", "FR", ["Get Lucky", "One More Time", "Instant Crush"]),
         ("Fred again..", "GB", ["Delilah (pull me out of this)", "adore u", "leavemealone"]),
         ("Martin Garrix", "NL", ["Animals", "In the Name of Love", "Scared to Be Lonely"]),
+        ("Skrillex", "US", ["Bangarang", "Scary Monsters and Nice Sprites", "Rumble"]),
+        ("deadmau5", "CA", ["Strobe", "Ghosts 'n' Stuff", "I Remember"]),
+        ("Kraftwerk", "DE", ["The Model", "Computer Love", "Autobahn"]),
     ],
     "South Asian": [
         ("Arijit Singh", "IN", ["Tum Hi Ho", "Kesariya", "Apna Bana Le"]),
@@ -147,6 +184,7 @@ CATALOG = {
         ("Fujii Kaze", "JP", ["Shinunoga E-Wa", "Matsuri", "Michi Teyu Ku (Overflowing)"]),
         ("Ado", "JP", ["Usseewa", "Show", "New Genesis"]),
         ("King Gnu", "JP", ["Hakujitsu", "SPECIALZ", "Ichizu"]),
+        ("Hikaru Utada", "JP", ["First Love", "Automatic", "One Last Kiss"]),
     ],
     "UK rap": [
         ("Central Cee", "GB", ["Sprinter", "Doja", "Band4Band"]),
@@ -175,6 +213,8 @@ CATALOG = {
         ("Wegz", "EG", ["El Bakht", "Dorak Gai", "Bayza"]),
         ("Tarkan", "TR", ["Şımarık", "Dudu", "Kuzu Kuzu"]),
         ("Fairuz", "LB", ["Kifak Inta", "Li Beirut", "Nassam Alayna El Hawa"]),
+        ("Umm Kulthum", "EG", ["Enta Omri", "Alf Leila wa Leila", "Al Atlal"]),
+        ("Nancy Ajram", "LB", ["Akhasmak Ah", "Ah W Noss", "Ya Tabtab Wa Dalla"]),
     ],
     "Mandopop": [
         ("Jay Chou", "TW", ["青花瓷", "稻香", "告白氣球"]),
@@ -192,6 +232,29 @@ CATALOG = {
         ("Hans Zimmer", "DE", ["Time", "Cornfield Chase", "No Time for Caution"]),
         ("Nina Simone", "US", ["Feeling Good", "Sinnerman", "I Put a Spell on You"]),
         ("Miles Davis", "US", ["So What", "Blue in Green", "Freddie Freeloader"]),
+        ("Frank Sinatra", "US", ["Fly Me To The Moon", "My Way", "That's Life"]),
+        ("Louis Armstrong", "US", ["What a Wonderful World", "La Vie En Rose", "Dream a Little Dream of Me"]),
+        ("Ella Fitzgerald", "US", ["Summertime", "Cheek to Cheek", "Misty"]),
+    ],
+    "Hyperpop": [
+        ("100 gecs", "US", ["money machine", "stupid horse", "Hollywood Baby"]),
+        ("SOPHIE", "GB", ["It's Okay to Cry", "Immaterial", "Faceshopping"]),
+        ("underscores", "US", ["Locals (Girls like us)", "Spoiled little brat", "Your favorite sidekick"]),
+        ("Frost Children", "US", ["FLATLINE", "Hi Score"]),
+        ("Bladee", "SE", ["Be Nice 2 Me", "Obedient"]),
+        ("A. G. Cook", "GB", ["Beautiful", "Oh Yeah", "Silver Thread Golden Needle"]),
+        ("glaive", "US", ["astrid", "1984"]),
+        ("Dorian Electra", "US", ["Flamboyant", "Career Boy", "Edgelord"]),
+        ("ericdoa", "US", ["sad4whattt", "fool4love"]),
+        ("Kero Kero Bonito", "GB", ["Flamingo", "Trampoline"]),
+        ("Hannah Diamond", "GB", ["Hi", "Every Night"]),
+    ],
+    "Russian": [
+        ("CREAM SODA", "RU", ["Никаких больше вечеринок", "Плачу на техно"]),
+        ("Kino", "RU", ["Группа крови", "Звезда по имени Солнце", "Кукушка"]),
+        ("t.A.T.u.", "RU", ["All the Things She Said", "Нас не догонят", "Not Gonna Get Us"]),
+        ("Little Big", "RU", ["Skibidi", "Uno", "I'm OK"]),
+        ("Zemfira", "RU", ["Хочешь?", "Искала", "Прогулка"]),
     ],
 }
 
@@ -241,7 +304,7 @@ RELEASES = [
 GENRE_WEIGHT = {"Pop": 3.0, "Hip-hop": 2.4, "Latin": 2.1, "R&B": 1.5, "K-pop": 1.5, "Rock": 1.6, "Indie": 1.4,
                 "Country": 1.4, "Afrobeats": 1.2, "Electronic": 1.2, "South Asian": 1.2, "J-pop": 1.0, "UK rap": 0.9,
                 "French": 0.8, "Brazilian": 0.9, "Arabic & Turkish": 0.6, "Mandopop": 0.6, "Reggae": 0.6,
-                "Jazz & classical": 0.7}
+                "Jazz & classical": 0.7, "Hyperpop": 0.8, "Russian": 0.6}
 
 START, END = datetime(2024, 1, 1), datetime(2026, 12, 15)
 DAYS = (END - START).days

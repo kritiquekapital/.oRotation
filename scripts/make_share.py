@@ -1,7 +1,8 @@
 """Draw the picture that shows when someone shares the site's link (docs/og.png, 1200 x 630).
 
 It reads docs/data/market.json (or a market file you name), so it matches the latest build: the whole market's line
-over the last year, the artists heating up most over 30 days, and who you play most right now.
+over the last year, the artists heating up most over 30 days, and who you play most right now
+(or, with --generic, the genres heating up and placeholder words, for the sample market).
 build.py calls this at the end. Needs Pillow (python3 -m pip install pillow); without it the
 picture is skipped and the old one stays.
 
@@ -37,7 +38,7 @@ def fit(draw, text, f, width):
     return text.rstrip() + "…"
 
 
-def render(market, out):
+def render(market, out, generic=False):
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     for x in range(0, W, 40):   # a faint grid, like a terminal
@@ -79,26 +80,33 @@ def render(market, out):
         f = font(True, 22)
         d.text((box[2] - 24 - d.textlength(label, font=f), 254), label, font=f, fill=col)
 
-    # heating up and most played
-    arts = [a for a in market["artists"] if a["latest"].get("tier") != "delisted"]
-    movers = sorted([a for a in arts if a["latest"].get("return_30") is not None and a["latest"].get("price", 0) >= 0.5],
-                    key=lambda a: -a["latest"]["return_30"])[:4]
-    top = max(arts, key=lambda a: a["latest"].get("price") or 0, default=None)
+    # heating up and most played: artists, or with generic=True genres and placeholder words (for the sample market)
+    if generic:
+        rows = [(x["genre"], x["latest"].get("return_30")) for x in market["indexes"]
+                if x["ticker"] != "MKT" and x["latest"].get("return_30") is not None]
+        movers = sorted(rows, key=lambda r: -r[1])[:4]
+        top_name, side_title = "Your top artist", "GENRES HEATING UP · 30 DAYS"
+    else:
+        arts = [a for a in market["artists"] if a["latest"].get("tier") != "delisted"]
+        movers = [(a["name"], a["latest"]["return_30"]) for a in sorted(
+            [a for a in arts if a["latest"].get("return_30") is not None and a["latest"].get("price", 0) >= 0.5],
+            key=lambda a: -a["latest"]["return_30"])[:4]]
+        top = max(arts, key=lambda a: a["latest"].get("price") or 0, default=None)
+        top_name, side_title = (top["name"] if top else ""), "HEATING UP · 30 DAYS"
     side = (730, 240, 1140, 560)
     d.rounded_rectangle(side, 16, fill=PANEL, outline=LINE)
-    d.text((754, 258), "HEATING UP · 30 DAYS", font=font(True, 16), fill=MUTE)
+    d.text((754, 258), side_title, font=font(True, 16), fill=MUTE)
     y = 296
-    for a in movers:
-        r30 = a["latest"]["return_30"]
+    for name, r30 in movers:
         pct = f"{'+' if r30 >= 0 else ''}{r30 * 100:.0f}%"
         f, fp = font(False, 24), font(True, 24)
-        d.text((754, y), fit(d, a["name"], f, 250), font=f, fill=INK)
+        d.text((754, y), fit(d, name, f, 250), font=f, fill=INK)
         d.text((side[2] - 24 - d.textlength(pct, font=fp), y), pct, font=fp, fill=UP if r30 >= 0 else DOWN)
         y += 44
-    if top:
+    if top_name:
         d.line([(754, 486), (side[2] - 24, 486)], fill=LINE, width=1)
         d.text((754, 498), "PLAYING MOST RIGHT NOW", font=font(True, 14), fill=MUTE)
-        d.text((754, 520), fit(d, top["name"], font(True, 24), 360), font=font(True, 24), fill=ACCENT)
+        d.text((754, 520), fit(d, top_name, font(True, 24), 360), font=font(True, 24), fill=ACCENT)
 
     d.text((62, 584), "rotation.ideo.cam", font=font(True, 22), fill=ACCENT)
     d.text((W - 60 - d.textlength(f"as of {market['as_of']}", font=font(False, 18)), 588),
@@ -106,17 +114,19 @@ def render(market, out):
     img.save(out, optimize=True)
 
 
-def main(root, market_path=None):
+def main(root, market_path=None, generic=False):
     src = Path(market_path) if market_path else root / "docs" / "data" / "market.json"
     if not src.exists():
         print(f"share image skipped: no {src}")
         return
     out = root / "docs" / "og.png"
-    render(json.loads(src.read_text()), out)
+    render(json.loads(src.read_text()), out, generic)
     print(f"share image: {out.relative_to(root)}")
 
 
 if __name__ == "__main__":
     import sys
-    # optional: a market.json to draw from, e.g. one built from the sample market
-    main(Path(__file__).resolve().parent.parent, sys.argv[1] if len(sys.argv) > 1 else None)
+    # optional: a market.json to draw from, e.g. one built from the sample market,
+    # and --generic to show genres and placeholder words instead of artist names
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    main(Path(__file__).resolve().parent.parent, args[0] if args else None, "--generic" in sys.argv)
