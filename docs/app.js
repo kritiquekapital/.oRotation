@@ -19,10 +19,22 @@ let M, cur = null, view = null, idxColor = {}, compare = false, newsMode = 'mine
 let wlKind = 'all', wlSort = store.get('wlSort') || 'default', wlFilter = '';
 const cache = {};
 
-// ---------- modes: Trader (the terminal) and Music (same panels, music words and looks) ----------
-const SKINS = ['vinyl', 'club', 'booth', 'darkroom', 'print', 'cassette', 'radio', 'seasons'];
-let mode = store.get('mode') === 'music' ? 'music' : 'trader', skin = SKINS.includes(store.get('skin')) ? store.get('skin') : 'vinyl';
-const SEASON = ['winter', 'winter', 'spring', 'spring', 'spring', 'summer', 'summer', 'summer', 'autumn', 'autumn', 'autumn', 'winter'][new Date().getMonth()];
+// ---------- themes: Trader is the plain terminal with market words; every other theme uses music words and its own look ----------
+const SKINS = ['trader', 'club', 'metal', 'y2k', 'sea', 'galaxy', 'arcade', 'radio', 'terminal', 'gold', 'casino', 'seasons'];
+const OLD_SKINS = {vinyl: 'seasons', print: 'seasons', cassette: 'seasons', booth: 'club', darkroom: 'metal', rain: 'casino'};   // themes that were merged or retired
+const savedSkin = OLD_SKINS[store.get('skin')] || store.get('skin');
+// Trader used to be a separate mode. On the first visit after the change, someone who was on Trader stays on it, and someone on Music keeps their theme.
+let skin;
+if (store.get('themes') !== '2') {
+  skin = store.get('mode') === 'music' && SKINS.includes(savedSkin) ? savedSkin : store.get('mode') === 'music' ? 'seasons' : 'trader';
+  store.set('skin', skin); store.set('themes', '2');
+} else skin = SKINS.includes(savedSkin) ? savedSkin : 'trader';
+let mode = skin === 'trader' ? 'trader' : 'music';
+// Seasons theme: the four Kritique Kapital colors. Starts on the season it is now; the season button switches it.
+const SEASONS = ['winter', 'spring', 'summer', 'autumn'];
+const SEASON_NAMES = {winter: 'Winter', spring: 'Spring', summer: 'Summer', autumn: 'Autumn'};
+let season = SEASONS.includes(store.get('season')) ? store.get('season')
+  : ['winter', 'winter', 'spring', 'spring', 'spring', 'summer', 'summer', 'summer', 'autumn', 'autumn', 'autumn', 'winter'][new Date().getMonth()];
 const MUSIC = () => mode === 'music';
 const w = (trader, music) => MUSIC() ? music : trader;
 const TIER_M = {listed: 'In rotation', otc: 'Deep cut', delisted: 'Out of rotation'};
@@ -75,8 +87,11 @@ function setColors() {   // trader: a plain palette; music: each genre's own col
   (M.regions || []).forEach((x, i) => { idxColor[x.ticker] = REGION_COLORS[x.ticker] || SPARE[i % SPARE.length]; });
 }
 const inkOn = color => {   // dark or white text, whichever reads better on a color
-  const m = String(color).match(/[\d.]+/g); if (!m) return '#fff';
-  const [r, g, b] = m.map(Number), lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const s = String(color).trim(); let r, g, b;
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hex) { let h = hex[1]; if (h.length === 3) h = h.replace(/./g, ch => ch + ch); [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
+  else { const m = s.match(/[\d.]+/g); if (!m) return '#fff'; [r, g, b] = m.map(Number); }
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return lum > 0.6 ? '#1b130b' : '#fff';
 };
 const initials = s => (s.replace(/[^\p{L}\p{N} ]/gu, '').split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0]).join('') || '?').toUpperCase();
@@ -171,8 +186,7 @@ async function openTicker(ticker) {
   const spin = !(heat > 0) ? 0 : r30 == null ? 6 : r30 >= 0 ? Math.max(1.4, 6 / (1 + Math.min(r30, 3))) : Math.min(20, 6 * (1 - r30 * 2));
   $('disc').style.setProperty('--spin', (spin || 6).toFixed(2) + 's');
   $('disc').classList.toggle('stopped', !spin);
-  const hi = Math.max(...series.slice(-365).map(r => r[1]), 0.0001);   // Radio's VU needle: today's level against the year's peak
-  $('vu').style.setProperty('--vu', (-45 + 90 * Math.min(1, (heat || 0) / hi)).toFixed(1) + 'deg');
+  document.querySelector('.quote').dataset.gname = MUSIC() && gIdx && gIdx.ticker !== 'MKT' ? (gIdx.genre || gIdx.name || '') : '';   // the genre's name, drawn faint behind the header
   const home = !isIdx && a.country ? ` · <span class="flag" aria-hidden="true">${flag(a.country)}</span>${esc(countryName(a.country))}` +
     (a.region && M.byTicker[a.region] ? ` <button class="link" data-t="${esc(a.region)}">${esc(M.byTicker[a.region].city || a.region)}</button>` : '') : '';
   const where = isRegion(a) ? ` · ${a.countries.map(c => `<span class="flag" aria-hidden="true">${flag(c)}</span>`).join('')} ${a.countries.length} ${a.countries.length === 1 ? 'country' : 'countries'}` : '';
@@ -392,24 +406,32 @@ const saveCharts = () => store.set('charts', {split, t: panes.map(p => p.data ? 
 async function loadTicker(ticker) {
   const a = M.byTicker[ticker];
   if (!a) return null;
-  let series = a.series, fiery = [], releases = [];
+  let series = a.series, fiery = [], releases = [], songs = [], songDay = {};
   if (a.kind === 'artist') {
     if (!cache[ticker]) cache[ticker] = await fetch(`data/artists/${encodeURIComponent(ticker)}.json`).then(r => r.json());
     ({series, fiery_days: fiery, releases} = cache[ticker]);
+    songs = cache[ticker].songs || []; songDay = cache[ticker].song_day || {};
   }
   const bench = a.kind === 'artist' ? M.byTicker[a.index] : null;
-  return {meta: a, series, fiery: new Set(fiery || []), releases: Object.fromEntries((releases || []).map(x => [x.day, x])),
+  return {meta: a, series, songs, songDay, fiery: new Set(fiery || []), releases: Object.fromEntries((releases || []).map(x => [x.day, x])),
           at: Object.fromEntries(series.map((r, i) => [r[0], i])), ms: series.map(r => Date.parse(r[0] + 'T12:00:00Z')),
           bench, benchAt: bench ? Object.fromEntries(bench.series.map(r => [r[0], r[1]])) : {}};
+}
+// the song behind a move: over a stretch of days, the day-top song that carried the most minutes
+function songOf(d, from, to) {
+  if (!d || !d.songs || !d.songs.length) return '';
+  const tally = new Map();
+  for (let i = Math.max(0, from); i <= Math.min(d.series.length - 1, to); i++) {
+    const k = d.songDay[d.series[i][0]]; if (k == null) continue;
+    tally.set(k, (tally.get(k) || 0) + (d.series[i][4] || 0.01));
+  }
+  let best = null, bm = 0; tally.forEach((m, k) => { if (m > bm) { bm = m; best = k; } });
+  return best == null ? '' : d.songs[best] || '';
 }
 // the line color for a ticker in the current mode and theme
 function lineColorOf(d, up) {
   if (!MUSIC()) return cssColor(up ? '--up' : '--down');
-  if (skin === 'print') return cssColor('--ink');
-  if (skin === 'radio' || skin === 'seasons') return cssColor('--accent');
-  const a = d.meta, gIdx = a.kind === 'index' ? a : M.byTicker[a.index];
-  const col = (a.kind !== 'index' && a.color) || (gIdx && gIdx.ticker !== 'MKT' && idxColor[gIdx.ticker]);
-  return col ? (probe.style.color = col, getComputedStyle(probe).color) : cssColor('--accent');
+  return cssColor('--accent');   // each theme draws its line in its own color
 }
 
 function markPanes() {
@@ -438,7 +460,7 @@ function setSplit(on) {
 }
 function drawChips() {
   panes.forEach(p => {
-    p.chips.innerHTML = p.overlays.map(o => `<span class="ovc" style="--c:${o.color}"><i></i>${esc(nameOf(o.meta))}<button data-ov-x="${esc(o.meta.ticker)}" data-pane="${p.k}" aria-label="Remove ${esc(nameOf(o.meta))} from the chart">✕</button></span>`).join('');
+    p.chips.innerHTML = p.overlays.map((o, j) => `<span class="ovc" style="--c:${ovCol(o, j)}"><i></i>${esc(nameOf(o.meta))}<button data-ov-x="${esc(o.meta.ticker)}" data-pane="${p.k}" aria-label="Remove ${esc(nameOf(o.meta))} from the chart">✕</button></span>`).join('');
   });
 }
 async function addOverlay(ticker, k = active) {
@@ -491,11 +513,42 @@ function windowOf(S) {
 
 // ---------- each theme's own look for the price line and its fill ----------
 const SEASON_COL = {winter: '#8fd6ff', spring: '#8edfc0', summer: '#efc488', autumn: '#ffb89d'};
-const SEASON_OF = m => ['winter', 'winter', 'spring', 'spring', 'spring', 'summer', 'summer', 'summer', 'autumn', 'autumn', 'autumn', 'winter'][m];
+// overlay colors that suit the theme: in Seasons, the other three seasons first; in Y2K, colors that read on pink
+const THEME_OV = {
+  y2k: ['#8fd8ff', '#b48bff', '#ffe08f', '#7dffcf', '#ffffff', '#ff9a6b'],
+  radio: ['#fff1cf', '#5ed3c3', '#ff5a3d', '#9fb7ff', '#c7e57a', '#e3a6ff'],
+  club: ['#2df5c4', '#3bd6ff', '#ffb02e', '#a98bff', '#ffe45c', '#ffffff'],
+  metal: ['#d9d4d2', '#8f99a6', '#ff5a5a', '#c9a96b', '#7fd1ff', '#a3ff8a'],
+  galaxy: ['#7fe3ff', '#ff8fd0', '#ffe9a8', '#8dffb0', '#ffffff', '#ffb36b'],
+  arcade: ['#3df0ff', '#ff3df0', '#3dff6e', '#ff7a1a', '#ffffff', '#a07cff'],
+  sea: ['#c58bff', '#ffd27a', '#5ff5d2', '#ff7a8a', '#ffffff', '#7f9cff'],
+  casino: ['#f7f1e1', '#5fb3ff', '#ff6f8a', '#c9a7ff', '#7dffb0', '#ffb36b'],
+  terminal: ['#ffd25a', '#5fd7ff', '#ff5f4a', '#d7a8ff', '#ffffff', '#ff9a3c'],
+  gold: ['#d9d9d9', '#4fd18b', '#c9a7ff', '#7fc8ff', '#ff8a7a', '#ffffff'],
+};
+function ovCol(o, j) {
+  if (MUSIC() && skin === 'seasons') { const c = SEASONS.filter(x => x !== season).map(x => SEASON_COL[x])[j]; if (c) return c; }
+  if (MUSIC() && THEME_OV[skin]) return THEME_OV[skin][j % THEME_OV[skin].length];
+  return o.color;
+}
+// the Seasons cursor blinks like [kk]_
+let blinkOn = true;
+setInterval(() => { if (MUSIC() && ['seasons', 'arcade', 'terminal'].includes(skin) && !rp && !drag && cur) { blinkOn = !blinkOn; redraw(hoverAt); } else blinkOn = true; }, 600);
 const tiles = {};
 function tile(key, w, h, paint) {   // a small picture repeated as a fill pattern, made once
   if (!tiles[key]) { const c = document.createElement('canvas'); c.width = w; c.height = h; paint(c.getContext('2d'), w, h); tiles[key] = c; }
   return tiles[key];
+}
+// a four-point sparkle and a little heart (Y2K)
+function sparkle(g, x, y, r, fill, edge) {
+  g.save(); g.beginPath();
+  for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4, rr = k % 2 ? r * 0.28 : r; g.lineTo(x + Math.cos(a - Math.PI / 2) * rr, y + Math.sin(a - Math.PI / 2) * rr); }
+  g.closePath(); g.fillStyle = fill; g.fill(); if (edge) { g.strokeStyle = edge; g.lineWidth = 1.2; g.stroke(); } g.restore();
+}
+function heart(g, x, y, r, fill) {
+  g.save(); g.translate(x, y); g.beginPath();
+  g.moveTo(0, r * 0.9); g.bezierCurveTo(-r * 1.4, -r * 0.1, -r * 0.6, -r * 1.2, 0, -r * 0.45); g.bezierCurveTo(r * 0.6, -r * 1.2, r * 1.4, -r * 0.1, 0, r * 0.9);
+  g.closePath(); g.fillStyle = fill; g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.stroke(); g.fill(); g.restore();
 }
 function paintPrice(g, pts, X) {
   if (!pts.length) return;
@@ -511,85 +564,409 @@ function paintPrice(g, pts, X) {
   };
   g.lineJoin = 'round'; g.lineCap = 'round';
   const look = X.music ? skin : 'trader';
-  if (look === 'vinyl') {   // record grooves under a raised, lit line
-    fade(color, 0.26);
-    patternFill(tile('grooves', 4, 4, (t) => { t.fillStyle = 'rgba(0,0,0,.4)'; t.fillRect(0, 0, 4, 1); t.fillStyle = 'rgba(255,232,190,.22)'; t.fillRect(0, 2, 4, 1); }), 0.9);
-    stroke('rgba(0,0,0,.55)', 5, 1, 0, 0, 1.6);
-    stroke(color, 3);
-    stroke('rgba(255,246,214,.7)', 1, 1, 0, 0, -0.9);
-  } else if (look === 'club') {   // neon tube with a split-color echo, over laser scanlines
-    const gr = g.createLinearGradient(0, top, 0, base);
-    gr.addColorStop(0, color); gr.addColorStop(0.55, cssColor('--up')); gr.addColorStop(1, 'rgba(0,0,0,0)');
-    g.globalAlpha = 0.22; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1;
-    patternFill(tile('scan:' + color, 6, 6, (t) => { t.fillStyle = color; t.fillRect(0, 0, 6, 1); }), 0.35);
-    stroke(cssColor('--up'), 2, 0.55, 0, -1.6, 0);
-    stroke(cssColor('--accent'), 2, 0.55, 0, 1.6, 0);
-    stroke(color, 3.2, 1, 22);
-    stroke('rgba(255,255,255,.9)', 1.1);
-  } else if (look === 'booth') {   // a track waveform, blue at the bottom and orange at the peaks, with a playhead
-    const wave = g.createLinearGradient(0, top, 0, base);
-    wave.addColorStop(0, '#ff8a1f'); wave.addColorStop(0.45, '#ffb15c'); wave.addColorStop(0.55, '#5aa7ff'); wave.addColorStop(1, '#1f5fd6');
-    const ww = Math.max(1, X.step * 0.62);
-    g.fillStyle = wave; g.globalAlpha = 0.85;
-    pts.forEach(([x, y]) => g.fillRect(x - ww / 2, y, ww, base - y));
-    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,.75)';
-    pts.forEach(([x, y]) => g.fillRect(x - ww / 2, y - 1, ww, 1));
-    stroke(color, 1.5, 0.9, 6);
-    g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(last[0], top); g.lineTo(last[0], base); g.stroke();
-  } else if (look === 'darkroom') {   // film grain under a safelight glow
-    fade(color, 0.3);
-    patternFill(tile('grain', 96, 96, (t) => {
-      let z = 2026; const rnd = () => { z = (z + 0x6D2B79F5) | 0; let q = Math.imul(z ^ (z >>> 15), 1 | z); q = (q + Math.imul(q ^ (q >>> 7), 61 | q)) ^ q; return ((q ^ (q >>> 14)) >>> 0) / 4294967296; };
-      for (let i = 0; i < 900; i++) { const a = 0.12 + rnd() * 0.4; t.fillStyle = `rgba(255,${130 + Math.floor(rnd() * 90)},${100 + Math.floor(rnd() * 60)},${a.toFixed(2)})`; t.fillRect(Math.floor(rnd() * 96), Math.floor(rnd() * 96), rnd() < 0.3 ? 2 : 1, 1); }
-    }), 0.75);
-    stroke(color, 2.6, 1, 14);
-  } else if (look === 'print') {   // newspaper engraving: hatched fill and an ink line that bleeds a little
-    patternFill(tile('hatch:' + color, 7, 7, (t) => { t.strokeStyle = color; t.lineWidth = 1; t.beginPath(); t.moveTo(-1, 8); t.lineTo(8, -1); t.stroke(); }), 0.42);
-    stroke(color, 1.2, 0.35, 0, 0.7, 0.5);
-    stroke(color, 2.2);
-  } else if (look === 'cassette') {   // a 70s label in stripes, and the line drawn as tape
-    patternFill(tile('bands', 2, 28, (t) => { ['#ff6a2b', '#ffc93c', '#ff8e3c', '#e0442f'].forEach((c, i) => { t.fillStyle = c; t.fillRect(0, i * 7, 2, 5); }); }), 0.2);
-    fade(color, 0.18);
-    stroke('rgba(30,18,10,.9)', 7);
-    stroke(color, 3.2);
-    stroke('rgba(255,255,255,.4)', 1, 1, 0, 0, -0.8);
-  } else if (look === 'radio') {   // LED meter columns, warm at the top, under a phosphor trace
-    const every = Math.max(1, Math.ceil(pts.length / 220)), cw = Math.max(1.5, X.step * every * 0.6), seg = 3, gap = 2;
-    const hot = cssColor('--hot'), h = base - top;
-    for (let i = 0; i < pts.length; i += every) {
-      const [x, y] = pts[i];
-      for (let yy = base - seg; yy >= y; yy -= seg + gap) {
-        const r = (base - yy) / h;
-        g.fillStyle = r > 0.85 ? '#ff3b2f' : r > 0.6 ? hot : color; g.globalAlpha = r > 0.6 ? 0.5 : 0.32;
-        g.fillRect(x - cw / 2, yy, cw, seg);
-      }
-    }
-    g.globalAlpha = 1;
-    stroke(color, 2, 1, 14);
-  } else if (look === 'seasons') {   // the line and fill change color with the season of each day
-    const gr = g.createLinearGradient(pts[0][0], 0, Math.max(last[0], pts[0][0] + 1), 0), span = Math.max(1, last[0] - pts[0][0]);
-    let prev = null, runStart = pts[0][0];
-    const stopAt = (x, s) => gr.addColorStop(Math.max(0, Math.min(1, (x - pts[0][0]) / span)), SEASON_COL[s]);
-    X.days.forEach((d, i) => {
-      if (i >= pts.length) return;
-      const s = SEASON_OF(+d.slice(5, 7) - 1);
-      if (s !== prev) { if (prev) { stopAt((runStart + pts[i][0]) / 2, prev); } prev = s; runStart = pts[i][0]; }
-    });
-    stopAt((runStart + last[0]) / 2, prev);
-    stopAt(pts[0][0], SEASON_OF(+X.days[0].slice(5, 7) - 1)); stopAt(last[0], prev);
-    g.globalAlpha = 0.24; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1;
+  let headDone = false;
+  if (look === 'radio') {   // a hi-fi receiver: warm amber glow under a glowing tube-filament line, the red tuning needle standing at the tip
+    const amb = g.createLinearGradient(0, top, 0, base); amb.addColorStop(0, 'rgba(255,176,0,.34)'); amb.addColorStop(0.5, 'rgba(255,120,20,.12)'); amb.addColorStop(1, 'rgba(60,20,0,0)');
+    g.fillStyle = amb; area(); g.fill();
+    stroke('rgba(255,140,0,.22)', 9, 1, 0);
+    stroke(color, 2.4, 1, 14);
+    stroke('rgba(255,248,225,.85)', 0.8);
+    g.save(); g.shadowColor = 'rgba(255,60,30,.9)'; g.shadowBlur = 10; g.fillStyle = '#ff3b1f';
+    g.fillRect(Math.round(last[0]) - 1, top, 2, base - top);
+    g.fillStyle = '#ffd9a0'; g.beginPath(); g.arc(last[0], last[1], 3.4, 0, 7); g.fill(); g.restore();
+    headDone = true;
+  } else if (look === 'seasons') {   // Kritique Kapital: one clean line in the season's color, ending in the blinking [kk]_ cursor
+    fade(color, 0.2);
+    stroke(color, 2.2, 1, 6);
+    g.fillStyle = color; g.beginPath(); g.arc(last[0], last[1], 3, 0, 7); g.fill();
+    if (blinkOn || rp) g.fillRect(last[0] + 6, last[1] + 2, 11, 3);
+    headDone = true;
+  } else if (look === 'club') {   // lights down: UV haze under the line, light shafts, and the line as a laser with a flare at its tip
+    const uv = cssColor('--uv') || '#8a5cff';
+    const haze = g.createLinearGradient(0, top, 0, base); haze.addColorStop(0, uv); haze.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = 0.32; g.fillStyle = haze; area(); g.fill(); g.globalAlpha = 1;
+    stroke(color, 10, 0.1);
+    stroke(color, 4, 0.35, 18);
+    stroke(color, 1.8, 1, 10);
+    stroke('#ffffff', 0.8, 0.9);
+    stroke(cssColor('--up'), 1, 0.45, 0, 0, 3);   // a thin mint echo under the pink laser
+    const fl = g.createRadialGradient(last[0], last[1], 0, last[0], last[1], 16); fl.addColorStop(0, '#ffffff'); fl.addColorStop(0.3, color); fl.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = fl; g.beginPath(); g.arc(last[0], last[1], 16, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,.7)'; g.lineWidth = 1; g.beginPath(); g.moveTo(last[0] - 20, last[1]); g.lineTo(last[0] + 20, last[1]); g.moveTo(last[0], last[1] - 12); g.lineTo(last[0], last[1] + 12); g.stroke();
+    headDone = true;
+  } else if (look === 'metal') {   // hellfire: the ground under the line burns, embers drift in it, and the line is molten metal
+    const fire = g.createLinearGradient(0, top, 0, base);
+    fire.addColorStop(0, 'rgba(120,0,0,0)'); fire.addColorStop(0.5, 'rgba(200,18,10,.26)'); fire.addColorStop(1, 'rgba(255,110,10,.6)');
+    g.fillStyle = fire; area(); g.fill();
+    stroke('#000000', 6, 0.85);
+    const molten = g.createLinearGradient(0, top, 0, base);
+    molten.addColorStop(0, '#ffe08a'); molten.addColorStop(0.45, '#ff7a1a'); molten.addColorStop(1, '#d0101a');
+    g.save(); g.shadowColor = '#ff4a1a'; g.shadowBlur = 14; g.strokeStyle = molten; g.lineWidth = 2.6; trace(); g.stroke(); g.restore();
+    const ember = g.createRadialGradient(last[0], last[1], 0, last[0], last[1], 11); ember.addColorStop(0, '#fff3c4'); ember.addColorStop(0.35, '#ff8a1f'); ember.addColorStop(1, 'rgba(255,40,0,0)');
+    g.fillStyle = ember; g.beginPath(); g.arc(last[0], last[1], 11, 0, 7); g.fill();
+    headDone = true;
+  } else if (look === 'y2k') {   // flip-phone glam: a hot pink chrome line on black, glitter under it, rhinestones on the peaks, a heart for a head
+    const gr = g.createLinearGradient(0, 0, X.plotW, 0);   // pinned to the chart, so colors stay put while replay draws in
+    ['#ff2d95', '#ff8fd0', '#b48bff', '#8fd8ff'].forEach((c, i) => gr.addColorStop(i / 3, c));
+    g.globalAlpha = 0.2; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1;
     const fadeOut = g.createLinearGradient(0, top, 0, base); fadeOut.addColorStop(0, 'rgba(0,0,0,0)'); fadeOut.addColorStop(1, X.bg);
-    g.fillStyle = fadeOut; g.globalAlpha = 0.7; area(); g.fill(); g.globalAlpha = 1;
-    stroke(gr, 2.6, 1, 8);
+    g.fillStyle = fadeOut; g.globalAlpha = 0.55; area(); g.fill(); g.globalAlpha = 1;
+    stroke('rgba(0,0,0,.65)', 6.5);
+    g.save(); g.shadowColor = '#ff2d95'; g.shadowBlur = 12; g.strokeStyle = gr; g.lineWidth = 3.2; trace(); g.stroke(); g.restore();
+    stroke('rgba(255,255,255,.6)', 1, 1, 0, 0, -1);
+    const peaks = pts.map((pt, i) => ({pt, i})).filter(({i}) => i > 2 && i < pts.length - 3 && pts[i][1] <= Math.min(...pts.slice(i - 3, i + 4).map(q => q[1])))
+      .sort((a, b) => a.pt[1] - b.pt[1]).slice(0, 6);
+    peaks.forEach(({pt}) => { g.save(); g.shadowColor = '#ff8fd0'; g.shadowBlur = 8; sparkle(g, pt[0], pt[1] - 11, 6, '#ffffff', '#ff8fd0'); g.restore(); });
+    heart(g, last[0], last[1], 7, '#ff2d95');
+    headDone = true;
+  } else if (look === 'galaxy') {   // a comet: soft violet-teal nebula under a glowing tail, a bright star at the tip
+    const neb = g.createLinearGradient(0, top, 0, base); neb.addColorStop(0, 'rgba(169,139,255,.32)'); neb.addColorStop(0.6, 'rgba(79,216,255,.12)'); neb.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = neb; area(); g.fill();
+    stroke(color, 7, 0.12, 0);
+    stroke(color, 3, 0.55, 16);
+    stroke('#ffffff', 1.2, 0.95);
+    const st = g.createRadialGradient(last[0], last[1], 0, last[0], last[1], 14); st.addColorStop(0, '#ffffff'); st.addColorStop(0.3, color); st.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = st; g.beginPath(); g.arc(last[0], last[1], 14, 0, 7); g.fill();
+    sparkle(g, last[0], last[1], 9, '#ffffff');
+    headDone = true;
+  } else if (look === 'arcade') {   // 8-bit: the line snapped to chunky pixel columns over a dithered fill, a little pixel ship at the tip
+    const px = 8, h = base - top, cols = [], cellY = {};
+    pts.forEach(([x, y]) => { const c = Math.floor(x / px); cellY[c] = Math.min(cellY[c] ?? Infinity, y); });   // each 8px column keeps its highest point, so spikes survive
+    const c0 = Math.floor(pts[0][0] / px), c1 = Math.floor(last[0] / px);
+    let prev = null;
+    for (let c = c0; c <= c1; c++) {
+      let y = cellY[c];
+      if (y == null) { let n = c + 1; while (n <= c1 && cellY[n] == null) n++; y = prev == null ? cellY[n] : cellY[n] == null ? prev : prev + (cellY[n] - prev) / (n - c + 1); }
+      prev = y; cols.push([c * px, c * px + px, Math.min(base - px, Math.round(y / px) * px)]);
+    }
+    // the fill: an 8-bit dither under each column, dense pink right under the line thinning to violet and blue as it sinks
+    const H = Math.max(8, Math.round(h)), strip = tile('dither-' + H, 8, H, (t, w, hh) => {
+      const B = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+      for (let yy = 0; yy < hh; yy += 2) for (let xx = 0; xx < w; xx += 2) {
+        const r = yy / hh, d = Math.max(0, 0.62 - r * 1.25);
+        if (d * 16 <= B[(yy / 2) % 4][(xx / 2) % 4]) continue;
+        t.fillStyle = r < 0.12 ? '#ff3df0' : r < 0.3 ? '#a07cff' : '#3d6bff'; t.fillRect(xx, yy, 2, 2);
+      }
+    });
+    g.save(); g.imageSmoothingEnabled = false; g.globalAlpha = 0.42;
+    cols.forEach(([q0, q1, cy]) => { const hh = Math.round(base - cy); if (hh > 0) g.drawImage(strip, 0, 0, q1 - q0, hh, q0, cy, q1 - q0, hh); });
+    g.restore();
+    g.save(); g.lineJoin = 'miter'; g.lineCap = 'butt';
+    const step = () => { g.beginPath(); cols.forEach(([q0, q1, cy], i) => { if (!i) g.moveTo(q0, cy); else g.lineTo(q0, cy); g.lineTo(q1, cy); }); };
+    g.strokeStyle = '#000000'; g.lineWidth = 5; step(); g.stroke();
+    g.strokeStyle = color; g.lineWidth = 2; step(); g.stroke();
+    g.restore();
+    // the player: a little pixel ship riding the tip of the line, its flame flickering
+    const SHIP = ['XX.......', 'XWX......', 'XWWXXXX..', 'XWWWCCWXX', 'XWWXXXX..', 'XWX......', 'XX.......'], cell = 3;
+    const tipY = cols.length ? cols[cols.length - 1][2] : last[1], sx = Math.round(last[0]) - 24, sy = Math.round(tipY) - 22;
+    SHIP.forEach((row, r) => [...row].forEach((ch, c) => { if (ch === '.') return; g.fillStyle = ch === 'X' ? '#000000' : ch === 'C' ? '#3df0ff' : color; g.fillRect(sx + c * cell, sy + r * cell, cell, cell); }));
+    if (blinkOn || rp) { g.fillStyle = '#ff7a1a'; g.fillRect(sx - 6, sy + 6, 6, 3); g.fillRect(sx - 3, sy + 9, 3, 3); g.fillRect(sx - 3, sy + 3, 3, 3); g.fillStyle = '#ffd400'; g.fillRect(sx - 3, sy + 6, 3, 3); }
+    headDone = true;
+  } else if (look === 'sea') {   // the deep: a glowing jellyfish-blue line over water that darkens as it sinks
+    const deep = g.createLinearGradient(0, top, 0, base); deep.addColorStop(0, 'rgba(79,216,255,.3)'); deep.addColorStop(0.5, 'rgba(20,120,170,.18)'); deep.addColorStop(1, 'rgba(2,20,40,.1)');
+    g.fillStyle = deep; area(); g.fill();
+    stroke(color, 8, 0.1);
+    stroke(color, 2.6, 1, 16);
+    stroke('rgba(220,250,255,.8)', 0.8);
+    const orb = g.createRadialGradient(last[0], last[1], 0, last[0], last[1], 12); orb.addColorStop(0, '#e9fdff'); orb.addColorStop(0.35, color); orb.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = orb; g.beginPath(); g.arc(last[0], last[1], 12, 0, 7); g.fill();
+    headDone = true;
+  } else if (look === 'casino') {   // the table: green felt under a gold rail of a line, a poker chip at the tip (bulbs and falling chips are on the live layer)
+    const felt = g.createLinearGradient(0, top, 0, base); felt.addColorStop(0, 'rgba(36,176,98,.46)'); felt.addColorStop(0.6, 'rgba(14,104,58,.2)'); felt.addColorStop(1, 'rgba(6,52,28,.06)');
+    g.fillStyle = felt; area(); g.fill();
+    patternFill(tile('felt', 4, 4, (t, w, h) => { t.fillStyle = 'rgba(255,255,255,.06)'; t.fillRect(0, 0, 1, 1); t.fillStyle = 'rgba(0,0,0,.12)'; t.fillRect(2, 2, 1, 1); }), 1);
+    stroke('rgba(0,0,0,.72)', 6.5, 1, 0, 0, 1.4);
+    const rail = g.createLinearGradient(0, top, 0, base); rail.addColorStop(0, '#fff2b8'); rail.addColorStop(0.45, '#f2c14e'); rail.addColorStop(1, '#a8781e');
+    g.save(); g.shadowColor = 'rgba(242,193,78,.6)'; g.shadowBlur = 9; g.strokeStyle = rail; g.lineWidth = 3.2; trace(); g.stroke(); g.restore();
+    stroke('rgba(255,252,235,.7)', 0.8, 1, 0, 0, -1);
+    g.save(); g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 6; g.shadowOffsetY = 2; drawChip(g, last[0], last[1], 9, '#c8102e', '#ffffff'); g.restore();
+    headDone = true;
+  } else if (look === 'terminal') {   // green phosphor on black, ending in a blinking block cursor
+    fade(color, 0.14);
+    stroke(color, 2, 1, 10);
+    if (blinkOn || rp) { g.fillStyle = color; g.fillRect(last[0] + 4, last[1] - 7, 7, 13); }
+    headDone = true;
+  } else if (look === 'gold') {   // gold foil: a bright-to-antique gold line with a hairline shine, warm gold under it
+    const metal = g.createLinearGradient(0, top, 0, base); metal.addColorStop(0, 'rgba(241,212,136,.38)'); metal.addColorStop(0.45, 'rgba(184,137,46,.22)'); metal.addColorStop(1, 'rgba(90,64,18,.08)');
+    g.fillStyle = metal; area(); g.fill();
+    const foil = g.createLinearGradient(0, top, 0, base); foil.addColorStop(0, '#fff3c4'); foil.addColorStop(0.35, '#e8c46a'); foil.addColorStop(0.7, '#b8892e'); foil.addColorStop(1, '#7a5a1c');
+    stroke('rgba(0,0,0,.6)', 5, 1, 0, 0, 1.2);
+    g.save(); g.shadowColor = 'rgba(232,196,106,.6)'; g.shadowBlur = 10; g.strokeStyle = foil; g.lineWidth = 2.8; trace(); g.stroke(); g.restore();
+    stroke('rgba(255,250,230,.75)', 0.8, 1, 0, 0, -0.9);
+    g.save(); g.translate(last[0], last[1]); g.rotate(Math.PI / 4); g.fillStyle = '#fff3c4'; g.fillRect(-4, -4, 8, 8); g.restore();
+    headDone = true;
   } else {   // Trader: a clean terminal line, a soft fill and a dotted last-price line
     fade(color, 0.2);
     stroke(color, 2);
     g.save(); g.strokeStyle = color; g.globalAlpha = 0.55; g.setLineDash([2, 3]); g.lineWidth = 1;
     g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(X.plotW, last[1]); g.stroke(); g.restore();
   }
+  if (headDone) return;
   // the head of the line: a dot with a soft ring
   g.fillStyle = color; g.beginPath(); g.arc(last[0], last[1], 3.2, 0, 7); g.fill();
   g.globalAlpha = 0.22; g.beginPath(); g.arc(last[0], last[1], 7.5, 0, 7); g.fill(); g.globalAlpha = 1;
+}
+
+// ---------- live fills: moving fire (Metal), rainbow shimmer and sparkles (Y2K), moving club lights (Club) ----------
+// Drawn on a see-through layer above each chart, blended so it only adds light, and clipped to the area under the line.
+const CASINO_SUITS = ['♠', '♥', '♦', '♣'];
+const CASINO_CHIPS = [['#c8102e', '#ffffff'], ['#1f4fd1', '#ffffff'], ['#151515', '#ffffff'], ['#0f8a4b', '#ffffff'], ['#6a2bb8', '#ffd54a'], ['#f2c14e', '#7a1020']];
+function drawChip(g, x, y, r, base, edge, sq = 1, rot = 0) {   // a casino chip: edge inserts, an inner ring, a raised center and a little shine; sq < 1 tips it away from you
+  g.save(); g.translate(x, y); g.rotate(rot);
+  if (sq < 0.98) { g.save(); g.scale(1, sq); g.fillStyle = 'rgba(0,0,0,.55)'; g.beginPath(); g.arc(0, (1 - sq) * r * 0.9 / sq, r, 0, 7); g.fill(); g.restore(); }   // the chip's thickness
+  g.scale(1, Math.max(0.08, sq));
+  g.fillStyle = base; g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
+  g.strokeStyle = edge; g.lineWidth = r * 0.3; g.lineCap = 'butt';
+  for (let i = 0; i < 6; i++) { const a0 = i * Math.PI / 3; g.beginPath(); g.arc(0, 0, r * 0.84, a0 - 0.2, a0 + 0.2); g.stroke(); }
+  g.globalAlpha = 0.75; g.lineWidth = Math.max(0.6, r * 0.07); g.beginPath(); g.arc(0, 0, r * 0.6, 0, 7); g.stroke(); g.globalAlpha = 1;
+  g.fillStyle = 'rgba(255,255,255,.14)'; g.beginPath(); g.arc(0, 0, r * 0.46, 0, 7); g.fill();
+  const sh = g.createRadialGradient(-r * 0.4, -r * 0.45, 0, -r * 0.4, -r * 0.45, r * 1.1); sh.addColorStop(0, 'rgba(255,255,255,.35)'); sh.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = sh; g.beginPath(); g.arc(0, 0, r, 0, 7); g.fill();
+  g.restore();
+}
+const LIVE_FILLS = ['radio', 'metal', 'y2k', 'club', 'galaxy', 'arcade', 'sea', 'casino', 'terminal', 'gold'];
+const fxState = {raf: 0, last: 0};
+const sprites = {};
+function sprite(color) {   // a soft round glow, drawn once per color
+  if (!sprites[color]) {
+    const c = document.createElement('canvas'); c.width = c.height = 32; const t = c.getContext('2d');
+    const gr = t.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, color); gr.addColorStop(0.4, color); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    t.globalAlpha = 1; t.fillStyle = gr; t.fillRect(0, 0, 32, 32); sprites[color] = c;
+  }
+  return sprites[color];
+}
+const fxCanvas = p => p.el.querySelector('canvas.fx');
+function clearFx(p) { const c = fxCanvas(p); if (c && c.width) { c.width = 0; c.height = 0; } p.fire = []; p.spk = []; }
+const lineYAt = (A, x) => {   // the line's height at x, from the drawn points
+  const P = A.pts; if (x <= P[0][0]) return P[0][1]; if (x >= P[P.length - 1][0]) return P[P.length - 1][1];
+  let i = Math.min(P.length - 2, Math.max(0, Math.floor((x - P[0][0]) / A.step)));
+  while (i > 0 && P[i][0] > x) i--; while (i < P.length - 2 && P[i + 1][0] < x) i++;
+  const [x0, y0] = P[i], [x1, y1] = P[i + 1]; return y0 + (y1 - y0) * ((x - x0) / ((x1 - x0) || 1));
+};
+function startFx() { if (!fxState.raf) { fxState.last = 0; fxState.raf = requestAnimationFrame(fxTick); } }
+function fxTick(now) {
+  fxState.raf = 0;
+  const live = shownPanes().filter(p => p.area);
+  if (!live.length || document.hidden) return;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!still) fxState.raf = requestAnimationFrame(fxTick);
+  if (fxState.last && now - fxState.last < 33) return;   // about 30 frames a second
+  const dt = fxState.last ? Math.min(0.1, (now - fxState.last) / 1000) : 0.4; fxState.last = now;
+  live.forEach(p => drawFx(p, now / 1000, still ? 0.6 : dt));
+}
+function drawFx(p, t, dt) {
+  const A = p.area, cv = fxCanvas(p);
+  if (p.fxSkin !== skin) { p.fxSkin = skin; p.fire = []; p.spk = []; p.sparks = []; p.rainCols = null; }   // each theme starts its own particles
+  if (cv.width !== Math.round(A.W * A.dpr) || cv.height !== Math.round(A.H * A.dpr)) { cv.width = Math.round(A.W * A.dpr); cv.height = Math.round(A.H * A.dpr); }
+  const g = cv.getContext('2d'); g.setTransform(A.dpr, 0, 0, A.dpr, 0, 0); g.clearRect(0, 0, A.W, A.H);
+  const P = A.pts, x0 = P[0][0], x1 = P[P.length - 1][0], wide = Math.max(1, x1 - x0), rnd = (a, b) => a + Math.random() * (b - a);
+  const clipArea = () => { g.beginPath(); P.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.lineTo(x1, A.base); g.lineTo(x0, A.base); g.closePath(); g.clip(); };
+  g.save(); clipArea(); g.globalCompositeOperation = 'lighter';
+  if (skin === 'metal') {   // flames: hot blobs born along the bottom that rise toward the line, cooling from white-yellow to orange to red
+    p.fire = (p.fire || []).filter(f => (f.age += dt) < f.life);
+    const born = Math.min(700 - p.fire.length, Math.round(wide * dt * 1.6));
+    for (let i = 0; i < born; i++) {
+      const x = rnd(x0, x1), depth = Math.max(12, A.base - lineYAt(A, x)), life = rnd(0.55, 1.15);
+      p.fire.push({x, y: A.base + 6, vx: rnd(-6, 6), vy: -(depth / life) * rnd(0.6, 1.1), life, age: 0, s: rnd(8, 20)});
+    }
+    p.fire.forEach(f => {
+      f.x += (f.vx + Math.sin(t * 6 + f.y * 0.05) * 10) * dt; f.y += f.vy * dt;
+      const k = f.age / f.life, size = f.s * (1 - k * 0.6);
+      const col = k < 0.22 ? '#fff1b0' : k < 0.5 ? '#ffae2a' : k < 0.78 ? '#ff5a12' : '#c4100c';
+      g.globalAlpha = (1 - k) * 0.3; g.drawImage(sprite(col), f.x - size * 0.35, f.y - size * 0.8, size * 0.7, size * 1.6);   // tall, so they merge into tongues
+    });
+    // a low, bright bed of coals along the bottom
+    const bed = g.createLinearGradient(0, A.base - 26, 0, A.base); bed.addColorStop(0, 'rgba(255,90,10,0)'); bed.addColorStop(1, 'rgba(255,150,40,.35)');
+    g.globalAlpha = 0.6 + 0.25 * Math.sin(t * 7) * Math.sin(t * 3.1); g.fillStyle = bed; g.fillRect(x0, A.base - 26, wide, 26);
+  } else if (skin === 'radio') {   // a spectrum analyzer: amber LED bars bouncing to the beat under the line, a peak light hanging over each, and a slow tuning sweep
+    const bw = 7, gap = 2, seg = 3, n = Math.ceil(wide / (bw + gap));
+    if (!p.eq || p.eq.length !== n) p.eq = Array.from({length: n}, () => ({v: Math.random(), pk: 0, sp: 2 + Math.random() * 4, ph: Math.random() * 6}));
+    const beat = Math.pow(Math.max(0, Math.sin(t * 7.2)), 6);   // a kick every beat
+    g.globalCompositeOperation = 'source-over';
+    p.eq.forEach((b, i) => {
+      const x = x0 + i * (bw + gap), top0 = lineYAt(A, x + bw / 2), H = A.base - top0; if (H < 6) return;
+      const target = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(t * b.sp + b.ph)) * (0.6 + 0.4 * Math.sin(i * 0.37 + t * 1.3)) + 0.3 * beat * (i % 3 ? 0.6 : 1);
+      b.v += (Math.min(1, target) - b.v) * Math.min(1, dt * 12); b.pk = Math.max(b.v, b.pk - dt * 0.35);
+      for (let yy = A.base - seg; yy > A.base - H * b.v; yy -= seg + 1) {
+        const r = (A.base - yy) / H; g.fillStyle = r > 0.82 ? '#ff3b1f' : r > 0.6 ? '#ff8a1a' : '#ffb000'; g.globalAlpha = 0.28 + 0.3 * r;
+        g.fillRect(x, yy, bw, seg);
+      }
+      g.globalAlpha = 0.85; g.fillStyle = '#ffe2a8'; g.fillRect(x, A.base - H * b.pk - 2, bw, 2);
+    });
+    const sx = x0 + ((t * 0.06) % 1) * wide, sweep = g.createLinearGradient(sx - 60, 0, sx + 60, 0);
+    sweep.addColorStop(0, 'rgba(255,200,120,0)'); sweep.addColorStop(0.5, 'rgba(255,200,120,.12)'); sweep.addColorStop(1, 'rgba(255,200,120,0)');
+    g.globalAlpha = 1; g.fillStyle = sweep; g.fillRect(sx - 60, A.top, 120, A.base - A.top);
+  } else if (skin === 'y2k') {   // a rainbow that slowly slides through the fill, a glossy shine passing over, sparkles and little hearts
+    const gr = g.createLinearGradient(x0, 0, x1, 0), h0 = (t * 35) % 360;
+    for (let i = 0; i <= 6; i++) gr.addColorStop(i / 6, `hsl(${(h0 + i * 55) % 360},100%,68%)`);
+    g.globalAlpha = 0.3; g.fillStyle = gr; g.fillRect(x0, A.top, wide, A.base - A.top);
+    const sx = x0 + ((t * 0.18) % 1.4 - 0.2) * wide, shine = g.createLinearGradient(sx - 60, 0, sx + 60, 0);
+    shine.addColorStop(0, 'rgba(255,255,255,0)'); shine.addColorStop(0.5, 'rgba(255,255,255,.35)'); shine.addColorStop(1, 'rgba(255,255,255,0)');
+    g.globalAlpha = 1; g.fillStyle = shine; g.fillRect(sx - 60, A.top, 120, A.base - A.top);
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life);
+    const want = Math.round(wide / 9);
+    while (p.spk.length < want) { const x = rnd(x0, x1), ly = lineYAt(A, x); p.spk.push({x, y: rnd(ly + 4, A.base), life: rnd(0.7, 1.6), age: rnd(0, 0.5), s: rnd(2.5, 6.5), h: Math.floor(rnd(0, 360)), heart: Math.random() < 0.18}); }
+    g.globalCompositeOperation = 'source-over';
+    p.spk.forEach(s => {
+      const k = s.age / s.life, a = Math.sin(Math.PI * k); g.globalAlpha = a;
+      if (s.heart) { s.y -= 10 * dt; heart(g, s.x, s.y, s.s * 0.8, `hsl(${(s.h + t * 40) % 360},100%,72%)`); }
+      else sparkle(g, s.x, s.y, s.s * (0.6 + 0.4 * a), '#ffffff', `hsl(${(s.h + t * 40) % 360},100%,70%)`);
+    });
+  } else if (skin === 'galaxy') {   // nebula clouds drifting through the fill, and stars twinkling in it
+    [['#a98bff', 0.07, 0], ['#4fd8ff', 0.05, 2], ['#ff8fd0', 0.06, 4]].forEach(([col, sp, ph]) => {
+      for (let j = 0; j < 3; j++) {
+        const cx = x0 + ((Math.sin(t * sp + ph + j * 2.1) + 1) / 2) * wide, cy = A.base - (A.base - A.top) * (0.25 + 0.3 * ((Math.cos(t * sp * 1.3 + j) + 1) / 2)), r = 70 + 30 * j;
+        g.globalAlpha = 0.22; g.drawImage(sprite(col), cx - r, cy - r, r * 2, r * 2);
+      }
+    });
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life);
+    while (p.spk.length < Math.round(wide / 7)) { const x = rnd(x0, x1); p.spk.push({x, y: rnd(lineYAt(A, x) + 3, A.base), life: rnd(1, 3), age: rnd(0, 1), s: rnd(0.6, 1.8)}); }
+    g.globalCompositeOperation = 'source-over';
+    p.spk.forEach(s => { g.globalAlpha = Math.sin(Math.PI * s.age / s.life) * 0.9; g.fillStyle = '#ffffff'; g.fillRect(s.x, s.y, s.s, s.s); });
+  } else if (skin === 'arcade') {   // a CRT refresh band rolling down through the fill, and the odd pixel glint
+    const by = A.top + ((t * 0.35) % 1.2 - 0.1) * (A.base - A.top), band = g.createLinearGradient(0, by - 30, 0, by + 30);
+    band.addColorStop(0, 'rgba(255,255,255,0)'); band.addColorStop(0.5, 'rgba(160,200,255,.1)'); band.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = band; g.fillRect(x0, by - 30, wide, 60);
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life);
+    while (p.spk.length < Math.round(wide / 60)) { const x = rnd(x0, x1); p.spk.push({x: Math.round(x / 6) * 6, y: Math.round(rnd(lineYAt(A, x) + 12, A.base) / 6) * 6, life: rnd(0.25, 0.6), age: 0}); }
+    p.spk.forEach(s => { const k = s.age / s.life, a2 = k < 0.5 ? k * 2 : 2 - k * 2; g.globalAlpha = 0.7 * a2; g.fillStyle = '#ffffff'; g.fillRect(s.x, s.y + 2, 6, 2); g.fillRect(s.x + 2, s.y, 2, 6); });
+  } else if (skin === 'sea') {   // light ripples wavering through the water, and bubbles rising
+    for (let j = 0; j < 7; j++) {
+      g.beginPath();
+      for (let x = x0; x <= x1; x += 8) { const yy = A.top + (A.base - A.top) * (0.15 + j * 0.12) + Math.sin(x * 0.02 + t * (0.8 + j * 0.13) + j) * 8 + Math.sin(x * 0.051 - t * 1.1) * 4; x === x0 ? g.moveTo(x, yy) : g.lineTo(x, yy); }
+      g.strokeStyle = 'rgba(160,240,255,.14)'; g.lineWidth = 3; g.stroke();
+    }
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life && s.y > lineYAt(A, s.x));
+    while (p.spk.length < Math.round(wide / 18)) { const x = rnd(x0, x1); p.spk.push({x, y: A.base + 4, vy: rnd(18, 42), life: rnd(3, 8), age: 0, r: rnd(1.2, 3.4), ph: rnd(0, 6)}); }
+    g.globalCompositeOperation = 'source-over';
+    p.spk.forEach(s => { s.y -= s.vy * dt; const bx = s.x + Math.sin(t * 2 + s.ph) * 3; g.globalAlpha = 0.55; g.strokeStyle = '#bff4ff'; g.lineWidth = 1; g.beginPath(); g.arc(bx, s.y, s.r, 0, 7); g.stroke(); });
+  } else if (skin === 'casino') {   // poker chips tumbling down through the felt, now and then landing on a stack
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life && s.y < A.base + 14);
+    while (p.spk.length < Math.round(wide / 42)) { const x = rnd(x0, x1), c = CASINO_CHIPS[Math.floor(rnd(0, CASINO_CHIPS.length))]; p.spk.push({x, y: lineYAt(A, x) - rnd(0, 24), vy: rnd(22, 52), vx: rnd(-6, 6), life: rnd(4, 9), age: 0, rot: rnd(0, 6.3), vr: rnd(1.2, 3.4), spin: rnd(-1, 1), r: rnd(5.5, 8.5), c}); }
+    g.globalCompositeOperation = 'source-over';
+    const fall = g.createLinearGradient(0, A.top, 0, A.base); fall.addColorStop(0, 'rgba(255,240,190,.0)'); fall.addColorStop(1, 'rgba(255,240,190,.05)');
+    g.fillStyle = fall; g.fillRect(x0, A.top, wide, A.base - A.top);
+    p.spk.forEach(s => {
+      s.y += s.vy * dt; s.x += s.vx * dt; s.rot += s.vr * dt;
+      g.globalAlpha = 0.95 * Math.min(1, s.age * 2.5);
+      drawChip(g, s.x, s.y, s.r, s.c[0], s.c[1], Math.abs(Math.cos(s.rot)), s.spin * s.age);
+    });
+  } else if (skin === 'terminal') {   // green code raining down through the fill
+    const cw = 12, ch = 14, cols = Math.ceil(wide / cw), CH = '01アイウエオカキクケコサシスセソ<>/{}[]#$%=+ABCDEF';
+    // each column starts falling from the line above it, so the code always rains inside the fill
+    const topAt = i => lineYAt(A, x0 + i * cw + cw / 2);
+    if (!p.rainCols || p.rainCols.length !== cols) p.rainCols = Array.from({length: cols}, (_, i) => ({y: topAt(i) + rnd(0, A.base - topAt(i)), v: rnd(50, 140), seed: Math.floor(rnd(0, 999))}));
+    g.globalCompositeOperation = 'source-over'; g.font = '12px "Share Tech Mono", monospace'; g.textAlign = 'center';
+    p.rainCols.forEach((c, i) => {
+      c.y += c.v * dt; if (c.y - 10 * ch > A.base) { c.y = topAt(i) - rnd(0, 40); c.v = rnd(50, 140); c.seed = Math.floor(rnd(0, 999)); }
+      const x = x0 + i * cw + cw / 2;
+      for (let k = 0; k < 10; k++) {
+        const yy = c.y - k * ch; if (yy > A.base + ch) continue; if (yy < A.top) break;
+        const chr = CH[(c.seed + k * 7 + Math.floor(t * 8 + i)) % CH.length];
+        g.globalAlpha = k === 0 ? 0.95 : 0.7 * (1 - k / 10); g.fillStyle = k === 0 ? '#e8ffe8' : '#39ff7a'; g.fillText(chr, x, yy);
+      }
+    });
+  } else if (skin === 'gold') {   // polished gold: light sliding across the metal, and gold leaf turning as it drifts down
+    const sweep = (speed, w0, a, ang) => {
+      const sx = x0 + ((t * speed) % 1.6 - 0.3) * wide, gl = g.createLinearGradient(sx - w0, A.top, sx + w0 + ang, A.base);
+      gl.addColorStop(0, 'rgba(255,236,170,0)'); gl.addColorStop(0.5, `rgba(255,244,200,${a})`); gl.addColorStop(1, 'rgba(255,236,170,0)');
+      g.fillStyle = gl; g.fillRect(x0, A.top, wide, A.base - A.top);
+    };
+    g.globalAlpha = 1; sweep(0.11, 70, 0.28, 60); sweep(0.07, 140, 0.12, -40);
+    p.spk = (p.spk || []).filter(s => (s.age += dt) < s.life && s.y < A.base + 8);
+    while (p.spk.length < Math.round(wide / 22)) { const x = rnd(x0, x1); p.spk.push({x, y: lineYAt(A, x) + rnd(-4, 30), vy: rnd(8, 22), life: rnd(5, 12), age: 0, s: rnd(3, 6), rot: rnd(0, 6.3), vr: rnd(1.5, 4), ph: rnd(0, 6)}); }
+    g.globalCompositeOperation = 'source-over';
+    p.spk.forEach(s => {
+      s.y += s.vy * dt; s.rot += s.vr * dt; const fx = s.x + Math.sin(t * 0.9 + s.ph) * 10, face = Math.cos(s.rot);
+      g.save(); g.translate(fx, s.y); g.rotate(Math.sin(s.ph + t) * 0.6); g.scale(Math.max(0.12, Math.abs(face)), 1);
+      g.globalAlpha = 0.85 * Math.min(1, s.age * 2) * Math.min(1, (s.life - s.age) * 2);
+      g.fillStyle = face > 0.75 ? '#fff6d6' : face > 0 ? '#e8c46a' : '#a77d2c';   // flashes bright when it turns to face you
+      g.beginPath(); g.moveTo(-s.s, -s.s * 0.6); g.lineTo(s.s * 0.8, -s.s * 0.8); g.lineTo(s.s, s.s * 0.5); g.lineTo(-s.s * 0.7, s.s * 0.7); g.closePath(); g.fill();
+      g.restore();
+    });
+  } else if (skin === 'club') {   // stage lights sweeping across the fill, pink and mint, through a little haze
+    [['#ff3fd8', 0.55, 0], ['#2df5c4', 0.42, 2.1], ['#ffffff', 0.3, 4.2]].forEach(([col, sp, ph]) => {
+      const cx = x0 + (0.5 + 0.48 * Math.sin(t * sp + ph)) * wide, bw = Math.max(40, wide * 0.12);
+      const beam = g.createLinearGradient(cx - bw, 0, cx + bw, 0); beam.addColorStop(0, 'rgba(0,0,0,0)'); beam.addColorStop(0.5, col); beam.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = col === '#ffffff' ? 0.12 : 0.26; g.fillStyle = beam; g.fillRect(cx - bw, A.top, bw * 2, A.base - A.top);
+    });
+    const haze = g.createLinearGradient(0, A.top, 0, A.base); haze.addColorStop(0, 'rgba(0,0,0,0)'); haze.addColorStop(1, 'rgba(160,140,220,.18)');
+    g.globalAlpha = 0.7 + 0.3 * Math.sin(t * 0.7); g.fillStyle = haze; g.fillRect(x0, A.top, wide, A.base - A.top);
+  }
+  g.restore();
+  if (skin === 'casino') {   // marquee bulbs: one on every real peak and dip of the line (and both ends), the rest spaced evenly between them, chasing in threes
+    const minGap = 26, anchors = [0];
+    let dir = 0;
+    for (let i = 1; i < P.length - 1; i++) {
+      const d = Math.sign(P[i + 1][1] - P[i][1]);
+      if (d && dir && d !== dir && P[i][0] - P[anchors[anchors.length - 1]][0] >= minGap) anchors.push(i);
+      if (d) dir = d;
+    }
+    if (P.length > 1) { if (P[P.length - 1][0] - P[anchors[anchors.length - 1]][0] < minGap / 2 && anchors.length > 1) anchors.pop(); anchors.push(P.length - 1); }
+    const bulbs = [];
+    for (let k = 0; k < anchors.length; k++) {
+      const ia = anchors[k]; bulbs.push([P[ia][0], P[ia][1], true]);
+      if (k === anchors.length - 1) break;
+      const ib = anchors[k + 1], lens = []; let L = 0;
+      for (let i = ia + 1; i <= ib; i++) { const d = Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]); lens.push(d); L += d; }
+      const n = Math.max(0, Math.round(L / 22) - 1);
+      for (let j = 1; j <= n; j++) {
+        let want = L * j / (n + 1), i = 0;
+        while (i < lens.length - 1 && want > lens[i]) { want -= lens[i]; i++; }
+        const f = lens[i] ? want / lens[i] : 0, A0 = P[ia + i], A1 = P[ia + i + 1];
+        bulbs.push([A0[0] + (A1[0] - A0[0]) * f, A0[1] + (A1[1] - A0[1]) * f, false]);
+      }
+    }
+    const phase = Math.floor(t * 9);
+    g.save();
+    bulbs.forEach(([qx, qy, anchor], n) => {
+      const lit = (n + phase) % 3 === 0, r = anchor ? 3.3 : 2.5;
+      if (lit) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = anchor ? 0.95 : 0.8; const s = anchor ? 22 : 17; g.drawImage(sprite('#ffd36a'), qx - s / 2, qy - s / 2, s, s); }
+      g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+      g.fillStyle = '#3a2a10'; g.beginPath(); g.arc(qx, qy, r + 0.8, 0, 7); g.fill();
+      g.fillStyle = lit ? '#fff6d8' : '#8a6a2a'; g.beginPath(); g.arc(qx, qy, r, 0, 7); g.fill();
+    });
+    g.restore();
+  }
+  if (skin === 'arcade') {   // above the ground: pixel stars blinking in the sky, and coins spinning over the highest peaks
+    const H = A.base - A.top;
+    if (!p.sky || p.sky.w !== Math.round(wide)) p.sky = {w: Math.round(wide), stars: Array.from({length: Math.round(wide / 34)}, () => ({fx: Math.random(), fy: Math.random(), ph: rnd(0, 6), sp: rnd(1.5, 4)}))};
+    g.save();
+    p.sky.stars.forEach(s => {
+      const sx = Math.round((x0 + s.fx * wide) / 2) * 2, sy = Math.round((A.top + s.fy * H) / 2) * 2;
+      if (sy > lineYAt(A, sx) - 14) return;
+      const on = Math.sin(t * s.sp + s.ph); if (on < -0.2) return;
+      g.globalAlpha = 0.25 + 0.35 * on; g.fillStyle = on > 0.85 ? '#ffffff' : '#7f8cff'; g.fillRect(sx, sy, 2, 2);
+      if (on > 0.85) { g.fillRect(sx - 2, sy, 1, 2); g.fillRect(sx + 3, sy, 1, 2); }
+    });
+    const peaks = []; const span = Math.max(4, Math.round(P.length / 9));
+    for (let i = span; i < P.length - span; i += span) { let best = i; for (let j = i - span; j < i + span; j++) if (P[j][1] < P[best][1]) best = j; if (!peaks.includes(best)) peaks.push(best); }
+    peaks.sort((u, v) => P[u][1] - P[v][1]).slice(0, 4).forEach((i, n) => {
+      const cx = Math.round(P[i][0]), cy = Math.round(P[i][1] - 20 + Math.sin(t * 3 + n) * 2), w = Math.max(1, Math.round(5 * Math.abs(Math.cos(t * 3.2 + n * 1.3))));
+      g.globalAlpha = 0.95; g.fillStyle = '#000000'; g.fillRect(cx - w - 1, cy - 6, w * 2 + 2, 12); g.fillRect(cx - Math.max(1, w - 2) - 1, cy - 8, Math.max(1, w - 2) * 2 + 2, 16);
+      g.fillStyle = '#ffd400'; g.fillRect(cx - w, cy - 5, w * 2, 10); g.fillRect(cx - Math.max(1, w - 2), cy - 7, Math.max(1, w - 2) * 2, 14);
+      if (w > 2) { g.fillStyle = '#b38f00'; g.fillRect(cx - 1, cy - 4, 2, 8); g.fillStyle = '#fff6b0'; g.fillRect(cx - w + 1, cy - 5, 2, 4); }
+    });
+    g.restore();
+  }
+  if (skin === 'metal') {   // a few sparks fly up out of the fire, above the line
+    p.sparks = (p.sparks || []).filter(f => (f.age += dt) < f.life);
+    if (p.sparks.length < wide / 30 && Math.random() < 0.5) { const x = rnd(x0, x1); p.sparks.push({x, y: lineYAt(A, x), vx: rnd(-12, 12), vy: rnd(-70, -35), life: rnd(0.6, 1.3), age: 0}); }
+    g.save(); g.globalCompositeOperation = 'lighter';
+    p.sparks.forEach(f => { f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 25 * dt; g.globalAlpha = 1 - f.age / f.life; g.fillStyle = '#ffcf6a'; g.fillRect(f.x - 1, f.y - 1, 2, 2); });
+    g.restore();
+  }
+}
+
+// the color a hot streak or fiery run turns the line, per theme (Y2K turns it rainbow)
+const HOT_BY_SEASON = {winter: '#efc488', spring: '#ffb89d', summer: '#ffb89d', autumn: '#efc488'};
+const HOT_BY_SKIN = {radio: '#ff3b2f', club: '#2df5c4', metal: '#fff1b0', galaxy: '#ffe9a8', arcade: '#ff3df0', sea: '#c58bff', casino: '#ff2d55', terminal: '#ffd25a', gold: '#4fd18b'};
+function hotColor(c) { return !MUSIC() ? c.up : skin === 'seasons' ? HOT_BY_SEASON[season] : HOT_BY_SKIN[skin] || (skin === 'y2k' ? '#ff8fd0' : c.hot); }
+function hotStroke(g, c, xa, xb) {
+  if (!(MUSIC() && skin === 'y2k')) return hotColor(c);
+  const gr = g.createLinearGradient(xa, 0, Math.max(xb, xa + 1), 0);
+  for (let i = 0; i <= 6; i++) gr.addColorStop(i / 6, `hsl(${i * 55},100%,70%)`);
+  return gr;
 }
 
 function drawChart(p, hoverDay) {
@@ -603,7 +980,8 @@ function drawChart(p, hoverDay) {
   const [i0, i1] = windowOf(d.series), S = d.series.slice(i0, i1 + 1), n = S.length;
   const isIdx = d.meta.kind === 'index';
   // overlays, lined up by date; another kind (artist vs index) is rebased to this chart's line
-  const ovs = p.overlays.map(o => {
+  const ovs = p.overlays.map((o0, j) => {
+    const o = {...o0, color: ovCol(o0, j)};
     const vals = S.map(r => { const j = o.data.at[r[0]]; return j == null ? null : o.data.series[j][1]; });
     let f = 1;
     if ((o.meta.kind === 'index') !== isIdx) { const k = S.findIndex((r, i) => r[1] > 0 && vals[i] > 0); f = k < 0 ? 1 : S[k][1] / vals[k]; }
@@ -682,7 +1060,9 @@ function drawChart(p, hoverDay) {
   // overlays: one line each in its own color
   ovs.forEach(o => {
     g.strokeStyle = o.color; g.lineWidth = 1.8; g.lineJoin = 'round';
-    if (music && (skin === 'club' || skin === 'radio' || skin === 'darkroom')) { g.shadowColor = o.color; g.shadowBlur = 8; }
+    if (music && (skin === 'club' || skin === 'radio' || skin === 'metal')) { g.shadowColor = o.color; g.shadowBlur = 8; }
+    if (music && skin === 'y2k') { g.save(); g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 4.5; g.beginPath(); let op = false;
+      o.vals.forEach((v, i) => { if (i >= k || v == null) { op = false; return; } op ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)); op = true; }); g.stroke(); g.restore(); }
     g.beginPath(); let open = false;
     o.vals.forEach((v, i) => { if (i >= k || v == null) { open = false; return; } open ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)); open = true; });
     if (frac > 0 && o.vals[k] != null && o.vals[k - 1] != null) g.lineTo(head[0], y(o.vals[k - 1] + (o.vals[k] - o.vals[k - 1]) * frac));
@@ -692,9 +1072,11 @@ function drawChart(p, hoverDay) {
   });
   // price: the theme's own line and fill
   paintPrice(g, pts, {top, base: top + plotH, plotW, plotH, step, color: c.line, music, bg: c.bg, days: S.slice(0, pts.length).map(r => r[0])});
+  p.area = music && LIVE_FILLS.includes(skin) && pts.length > 1 ? {pts, base: top + plotH, top, plotW, W, H, dpr, step} : null;
+  if (!p.area) clearFx(p); else startFx();
   // music mode: fiery stretches of the line glow hot
   if (music) {
-    g.strokeStyle = c.hot; g.lineWidth = 3; g.shadowColor = c.hot; g.shadowBlur = 14;
+    g.strokeStyle = hotStroke(g, c, 0, plotW); g.lineWidth = 3; g.shadowColor = hotColor(c); g.shadowBlur = 14;
     let open = false; g.beginPath();
     S.forEach((r, i) => {
       if (i >= k || !d.fiery.has(r[0])) { open = false; return; }
@@ -705,7 +1087,7 @@ function drawChart(p, hoverDay) {
     g.stroke(); g.shadowBlur = 0;
   }
   // replay effects: streaks, then bursts on big gains and drops
-  if (rp || p.fx.length) drawEffects(g, p, {x, y, i0, S, k, cut, head, c, top, plotH, plotW, music});
+  if (rp || p.fx.length) drawEffects(g, p, {x, y, i0, S, k, cut, head, c, top, plotH, plotW, music}); else setZoom(p, 1, 0, 0);
   // releases (earnings days): a triangle, or a little record in music mode
   S.forEach((r, i) => {
     if (i >= k || !d.releases[r[0]]) return;
@@ -749,7 +1131,7 @@ function drawChart(p, hoverDay) {
   p.tip.innerHTML = (p.hint ? `<span class="pick">Pick any ticker for this chart</span> · ` : '') + who + `${esc(fmtDay(r[0]))} · ${music ? 'Heat' : isIdx ? 'Level' : 'Price'} <b>${num(r[1], 2)}</b>` +
     (dchg != null && prev >= 0.5 ? ` <span class="${cls(dchg)}">${pct(dchg)}</span>` : '') +
     ` · ${w('Vol', 'Plays')} <b>${r[2]}</b>` + (r[3] != null ? ` · ${w('VWAP', 'Avg 30D')} <b>${num(r[3], 2)}</b>` : '') +
-    (r[5] != null ? ` · Skips <b>${Math.round(r[5] * 100)}%</b>` : '') + (rel ? ` · ${w('Released', 'Dropped')} <b>${esc(rel.title)}</b>` : '') +
+    (r[5] != null ? ` · Skips <b>${Math.round(r[5] * 100)}%</b>` : '') + (d.songDay && d.songDay[r[0]] != null && d.songs[d.songDay[r[0]]] ? ` · ${w('Top track', '\u266A')} <b>${esc(d.songs[d.songDay[r[0]]])}</b>` : '') + (rel ? ` · ${w('Released', 'Dropped')} <b>${esc(rel.title)}</b>` : '') +
     ovs.map(o => o.vals[ri] == null ? '' : ` · <i class="dot" style="background:${o.color}"></i>${esc(nameOf(o.meta))} <b>${num(o.vals[ri], 2)}</b>${o.rebased ? '<small>rebased</small>' : ''}`).join('');
 }
 
@@ -771,14 +1153,21 @@ function findEvents(p) {
     .filter(m => Math.abs(m.dv) >= thr[m.kind] && (m.prev < 0.5 || Math.abs(m.dv) / m.prev >= (m.kind === 'gain' ? 0.15 : 0.12)))
     .sort((a, b) => Math.abs(b.dv) / thr[b.kind] - Math.abs(a.dv) / thr[a.kind])
     .forEach(m => { if (kept.filter(o => o.kind === m.kind).length < cap && !kept.some(o => Math.abs(o.i - m.i) < gap)) kept.push(m); });
-  kept.forEach(m => events.push({i: m.i, ms: ms[m.i], kind: m.kind,
+  kept.forEach(m => events.push({i: m.i, ms: ms[m.i], kind: m.kind, mag: Math.abs(m.dv) / thr[m.kind], song: m.kind === 'gain' ? songOf(p.data, m.i - 3, m.i) : '',
     label: m.prev >= 0.5 ? pct(m.dv / m.prev) : (m.dv > 0 ? '+' : '') + num(m.dv, 1) + (MUSIC() ? ' min' : '')}));
+  // smaller heat-ups and cool-downs get a little effect of their own, never right on top of a big one
+  const smallGap = Math.max(3, Math.round(gap / 2)), small = [];
+  moves.map(m => ({...m, kind: m.dv > 0 ? 'gainS' : 'lossS'}))
+    .filter(m => Math.abs(m.dv) >= thr[m.kind === 'gainS' ? 'gain' : 'loss'] * 0.45 && (m.prev < 0.5 || Math.abs(m.dv) / m.prev >= 0.08))
+    .sort((a, b) => Math.abs(b.dv) - Math.abs(a.dv))
+    .forEach(m => { if (small.length < cap * 3 && !kept.some(o => Math.abs(o.i - m.i) < smallGap) && !small.some(o => Math.abs(o.i - m.i) < smallGap)) small.push(m); });
+  small.forEach(m => events.push({i: m.i, ms: ms[m.i], kind: m.kind, mag: Math.min(0.95, Math.abs(m.dv) / thr[m.kind === 'gainS' ? 'gain' : 'loss']), label: m.prev >= 0.5 ? pct(m.dv / m.prev) : (m.dv > 0 ? '+' : '') + num(m.dv, 1)}));
   // hot streaks: 6+ days in a row running above the 30-day average; cold streaks: 10+ falling days that lose 40%+
   let hs = null;
   for (let i = i0; i <= i1 + 1; i++) {
     const hot = i <= i1 && S[i][3] != null && S[i][1] > S[i][3] && S[i][1] > 0.2;
     if (hot && hs == null) hs = i;
-    if (!hot && hs != null) { const e = i - 1; if (e - hs + 1 >= 6 && S[e][1] >= maxP * 0.15) runs.push({s: hs, e, dir: 1, off: 1, need: 6, len: e - hs + 1}); hs = null; }
+    if (!hot && hs != null) { const e = i - 1; if (e - hs + 1 >= 6 && S[e][1] >= maxP * 0.15) runs.push({s: hs, e, dir: 1, off: 1, need: 6, len: e - hs + 1, chg: S[hs][1] > 0.2 ? S[e][1] / S[hs][1] - 1 : 1}); hs = null; }
   }
   let fs = i0;
   for (let i = i0 + 1; i <= i1 + 1; i++) {
@@ -789,64 +1178,138 @@ function findEvents(p) {
     fs = i;
   }
   runs.sort((a, b) => b.len - a.len).splice(Math.max(1, Math.round(cap / 2)));
-  runs.forEach(r => { const at = r.s + r.need - r.off; events.push({i: at, ms: ms[at], kind: r.dir > 0 ? 'streak' : 'slide'}); });
+  runs.forEach(r => {
+    const at = r.s + r.need - r.off, strength = Math.min(2.5, 0.8 + r.len / 12 + Math.max(0, r.chg || 0) * 0.5);
+    r.song = r.dir > 0 ? songOf(p.data, r.s, r.e) : '';
+    events.push({i: at, ms: ms[at], kind: r.dir > 0 ? 'streak' : 'slide', mag: r.dir > 0 ? strength : 0.8, song: r.song});
+    if (r.dir > 0) events.push({i: r.e, ms: ms[r.e], kind: 'streakEnd', mag: strength, label: String(r.len), song: r.song});
+  });
   return {events, runs};
 }
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Effects grow with the move: m is how big it is against this range's big-move mark (about 0.45 for a small tick, 1 for a big hit, 2+ for a huge one).
 function spawnFx(p, e, now) {
-  p.fx.push({...e, t0: now, dur: e.kind === 'gain' || e.kind === 'loss' ? 1700 : 1100, seed: (e.i * 7919) % 997});
+  const m = Math.min(2.5, e.mag || 1);
+  p.fx.push({...e, m, t0: now, dur: e.kind === 'streak' || e.kind === 'slide' ? 1200 + 300 * m : e.kind === 'streakEnd' ? 1400 : 550 + 650 * m, seed: (e.i * 7919) % 997});
+  // big hits and hot streaks: replay slows right down for a moment, longer and deeper the bigger it is
+  if (rp && !calm() && (m >= 1 || e.kind === 'streak')) { rp.hit = now; rp.hitLen = 300 + 260 * m; rp.hitFloor = Math.max(0.04, 0.3 - 0.11 * m); }
+}
+// the camera move on a big hit: a quick push in toward the point, a little shake, then back out
+function setZoom(p, z, ox, oy, sx = 0, sy = 0) {
+  const tf = z === 1 && !sx && !sy ? '' : `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) scale(${z.toFixed(3)})`;
+  [p.cv, fxCanvas(p)].forEach(el => { if (!el) return; if (tf) el.style.transformOrigin = `${ox.toFixed(0)}px ${oy.toFixed(0)}px`; if (el.style.transform !== tf) el.style.transform = tf; });
+}
+function burstBit(g, px, py, q, m, gain, col, t) {   // one spark, drawn the theme's way
+  const music = MUSIC(), r = 2 + 1.2 * Math.min(m, 2);
+  if (music && skin === 'arcade') { g.fillStyle = '#ffd400'; g.beginPath(); g.arc(px, py, r + 1, 0, 7); g.fill(); g.fillStyle = '#b38f00'; g.fillRect(px - 0.8, py - r * 0.6, 1.6, r * 1.2); }
+  else if (music && skin === 'radio') { g.font = `${Math.round(9 + 4 * m)}px Georgia, serif`; g.textAlign = 'center'; g.fillStyle = q % 3 ? '#ffb000' : '#ffe2a8'; g.fillText(q % 2 ? '\u266A' : '\u266B', px, py); }
+  else if (music && skin === 'gold') { g.save(); g.translate(px, py); g.rotate(q + t * 8); g.fillStyle = q % 3 ? '#e8c46a' : '#fff6d6'; g.fillRect(-r, -r * 0.45, r * 2, r * 0.9); g.restore(); }
+  else if (music && skin === 'casino') {
+    if (q % 3 === 0) { g.font = `700 ${Math.round(9 + 4 * m)}px Georgia, serif`; g.textAlign = 'center'; g.fillStyle = q % 2 ? '#ff2d55' : '#f7f1e1'; g.fillText(CASINO_SUITS[q % 4], px, py); }
+    else { const c = CASINO_CHIPS[q % CASINO_CHIPS.length]; drawChip(g, px, py, r + 2.5, c[0], c[1], Math.abs(Math.cos(q + t * 6)), q); }
+  }
+  else if (music && skin === 'galaxy') sparkle(g, px, py, r + 1.5, '#ffffff');
+  else if (music && skin === 'sea') { g.strokeStyle = '#bff4ff'; g.lineWidth = 1; g.beginPath(); g.arc(px, py, r, 0, 7); g.stroke(); }
+  else if (music && skin === 'y2k') { q % 2 ? heart(g, px, py, r + 1, gain ? '#ff2d95' : '#9b6bff') : sparkle(g, px, py, r + 2, gain ? '#ffd1ec' : '#8fd8ff'); }
+  else { g.fillStyle = col; g.fillRect(px - r / 2, py - r / 2, r, r); }
 }
 function drawEffects(g, p, E) {
   const {x, y, i0, S, k, cut, c, top, plotH, plotW, music} = E, now = performance.now();
-  const ms = p.data.ms;
-  const pill = (px, py, text, col, a) => {
-    g.save(); g.globalAlpha = a; g.font = '600 11px Geist, system-ui, sans-serif';
-    const tw = g.measureText(text).width + 16, bx = Math.min(Math.max(px - tw / 2, 2), plotW - tw - 2), by = Math.max(top + 2, Math.min(top + plotH - 22, py));
-    g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(bx, by, tw, 20, 10) : g.rect(bx, by, tw, 20); g.fill();
-    g.fillStyle = inkOn(col); g.textAlign = 'center'; g.fillText(text, bx + tw / 2, by + 14); g.restore();
+  const ms = p.data.ms, still = calm();
+  const pill = (px, py, text, col, a, scale = 1) => {
+    g.save(); g.globalAlpha = a; g.font = `600 ${Math.round(11 * scale)}px Geist, system-ui, sans-serif`;
+    const hgt = 20 * scale, tw = g.measureText(text).width + 16 * scale, bx = Math.min(Math.max(px - tw / 2, 2), plotW - tw - 2), by = Math.max(top + 2, Math.min(top + plotH - hgt - 2, py));
+    g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(bx, by, tw, hgt, hgt / 2) : g.rect(bx, by, tw, hgt); g.fill();
+    g.fillStyle = inkOn(col); g.textAlign = 'center'; g.fillText(text, bx + tw / 2, by + hgt * 0.7); g.restore();
+    return {cx: bx + tw / 2, bottom: by + hgt, top: by};
   };
-  // live streaks during replay: the run glows and a counter rides its head
+  const songLine = (box, song, col, a, below = true) => {   // the song behind it, in small type under (or over) its label
+    if (!song || !box || a <= 0.02) return;
+    let s = '\u266A ' + song; g.save(); g.globalAlpha = a; g.font = `500 11px Geist, system-ui, sans-serif`;
+    while (g.measureText(s).width > 220 && s.length > 6) s = s.slice(0, -2) + '\u2026';
+    if (!below && box.top - 5 < top + 11) below = true;   // no room over it: put it under
+    const tw = g.measureText(s).width, cx = Math.min(Math.max(box.cx, tw / 2 + 4), plotW - tw / 2 - 4), yy = below ? box.bottom + 13 : box.top - 5;
+    g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(s, cx, yy);
+    g.fillStyle = col; g.fillText(s, cx, yy); g.restore();
+  };
+  let zoom = null;
+  const wantZoom = (amount, ox, oy, shake) => { if (still) return; if (!zoom || amount > zoom.z - 1) zoom = {z: 1 + amount, ox, oy, sx: (Math.random() - 0.5) * 2 * shake, sy: (Math.random() - 0.5) * 2 * shake}; };
+  // live streaks: the run's line gets hotter and thicker every day it holds, a combo counter rides its head and pulses
+  // each new day, sparks trail behind it, and the edges of the chart glow. Slides do the same, colder and quieter.
   if (rp) (p.runs || []).forEach(run => {
     const shownTo = Math.min(run.e, i0 + k - 1), days = shownTo - run.s + run.off;
     if (days < run.need) return;
-    const after = (cut - ms[run.e]) / 864e5, fadeDays = Math.max(3, (S.length) / 40);
+    const after = (cut - ms[run.e]) / 864e5, fadeDays = Math.max(3, S.length / 40);
     if (after > fadeDays) return;
-    const a = after > 0 ? Math.max(0, 1 - after / fadeDays) : 1, col = run.dir > 0 ? (music ? c.hot : c.up) : c.down;
-    g.save(); g.globalAlpha = 0.8 * a; g.strokeStyle = col; g.lineWidth = 4; g.lineCap = 'round'; g.shadowColor = col; g.shadowBlur = calm() ? 0 : 16;
+    const hot = run.dir > 0, a = after > 0 ? Math.max(0, 1 - after / fadeDays) : 1, col = hot ? hotColor(c) : c.down;
+    const heat = Math.min(1, (days - run.need + 1) / 10), hx = x(shownTo - i0), hy = y(S[shownTo - i0][1]);
+    if (run.lastDays !== days) { run.lastDays = days; run.pulse = now; }
+    const pulse = Math.max(0, 1 - (now - (run.pulse || 0)) / 380);
+    if (hot && !still) {   // the aura: the chart's edges glow in the streak color
+      const au = g.createRadialGradient(plotW / 2, top + plotH / 2, Math.min(plotW, plotH) * 0.35, plotW / 2, top + plotH / 2, Math.max(plotW, plotH) * 0.75);
+      au.addColorStop(0, 'rgba(0,0,0,0)'); au.addColorStop(1, col);
+      g.save(); g.globalAlpha = a * (0.08 + 0.16 * heat + 0.08 * pulse); g.fillStyle = au; g.fillRect(0, top, plotW, plotH); g.restore();
+    }
+    g.save(); g.globalAlpha = (0.65 + 0.3 * heat) * a; g.strokeStyle = hot ? hotStroke(g, c, x(run.s - i0), hx) : col;
+    g.lineWidth = (hot ? 3.5 : 3) + (hot ? 5 : 2) * heat + 2 * pulse; g.lineCap = 'round'; g.lineJoin = 'round'; g.shadowColor = col; g.shadowBlur = still ? 0 : 12 + 22 * heat;
     g.beginPath();
     for (let i = run.s; i <= shownTo; i++) { const xx = x(i - i0), yy = y(S[i - i0][1]); i === run.s ? g.moveTo(xx, yy) : g.lineTo(xx, yy); }
     g.stroke(); g.restore();
-    const hx = x(shownTo - i0), hy = y(S[shownTo - i0][1]);
-    const text = run.dir > 0 ? w(`▲ ${days}-day hot streak`, `🔥 Hot streak · ${days} days`) : w(`▼ ${days}-day slide`, `❄ Cooling off · ${days} days`);
-    pill(hx, run.dir > 0 ? hy - 34 : hy + 12, text, col, a);
+    if (hot && !still && after <= 0) {   // sparks peel off the head, more of them the longer it runs
+      run.trail = (run.trail || []).filter(s => now - s.t0 < 700);
+      const want = Math.round(2 + 6 * heat);
+      for (let q = 0; q < want; q++) run.trail.push({x: hx, y: hy, vx: -20 - Math.random() * 40, vy: (Math.random() - 0.7) * 50, t0: now - Math.random() * 120, seed: Math.floor(Math.random() * 997)});
+      if (run.trail.length > 90) run.trail.splice(0, run.trail.length - 90);
+      run.trail.forEach(s => { const tt = (now - s.t0) / 700; g.save(); g.globalAlpha = (1 - tt) * 0.9; burstBit(g, s.x + s.vx * tt, s.y + s.vy * tt, s.seed, 0.4 + heat, true, col, tt); g.restore(); });
+    }
+    const text = hot ? w(`▲ ${days}-day hot streak`, `🔥 ${days}-day streak`) : w(`▼ ${days}-day slide`, `❄ Cooling ${days} days`);
+    const sb = pill(hx, hot ? hy - 40 - 8 * heat : hy + 14, text + (hot && days >= 10 ? ' ×' + Math.floor(days / 5) : ''), col, a, 1 + 0.35 * heat + 0.25 * pulse);
+    if (hot) songLine(sb, run.song, col, a, false);
+    if (hot && pulse > 0.6) wantZoom(0.015 + 0.03 * heat, hx, hy, 0);
   });
-  // bursts
+  // bursts, sized by the move
   p.fx = p.fx.filter(f => now - f.t0 < f.dur);
   p.fx.forEach(f => {
     const j = f.i - i0; if (j < 0 || j >= S.length) return;
-    const big = f.kind === 'gain' || f.kind === 'loss';
-    const t = (now - f.t0) / f.dur, ox = x(j), oy = y(S[j][1]), gain = f.kind === 'gain' || f.kind === 'streak';
-    const col = gain ? (music ? c.hot : c.up) : c.down;
+    const m = f.m || 1, t = (now - f.t0) / f.dur, ox = x(j), oy = y(S[j][1]);
+    const gain = f.kind === 'gain' || f.kind === 'gainS' || f.kind === 'streak' || f.kind === 'streakEnd', col = gain ? (music ? hotColor(c) : c.up) : c.down;
+    const label = f.kind === 'gain' || f.kind === 'loss' || f.kind === 'gainS' || f.kind === 'lossS';
+    if (m >= 1 && !still && now - f.t0 < 650 + 250 * m) {   // camera: push in fast, hold, ease out, with a shake that grows with the hit
+      const a = (now - f.t0) / (650 + 250 * m), z = a < 0.15 ? a / 0.15 : a < 0.45 ? 1 : 1 - (a - 0.45) / 0.55, sh = a < 0.2 ? (1 - a / 0.2) * (1.5 + 2.5 * (m - 1)) : 0;
+      wantZoom(Math.min(0.2, 0.05 + 0.07 * m) * z * z * (3 - 2 * z), ox, oy, sh);
+    }
     g.save();
-    if (big && t < 0.35 && !calm()) { g.globalAlpha = 0.1 * (1 - t / 0.35); g.fillStyle = col; g.fillRect(0, top, plotW, plotH); }
-    // a ring that opens out
-    g.globalAlpha = Math.max(0, 1 - t); g.strokeStyle = col; g.lineWidth = 2;
-    g.beginPath(); g.arc(ox, oy, 5 + 36 * Math.sqrt(t), 0, 7); g.stroke();
-    if (!calm()) {   // sparks: up and out for a gain, falling for a drop
-      g.fillStyle = col;
-      for (let q = 0; q < 18; q++) {
+    if (m >= 1 && t < 0.35 && !still) {
+      const strobe = music && skin === 'club';   // Club: a white strobe hit instead of a color wash
+      g.globalAlpha = Math.min(0.3, (strobe ? 0.12 : 0.05) * m) * (1 - t / 0.35); g.fillStyle = strobe ? '#ffffff' : col; g.fillRect(0, top, plotW, plotH);
+    }
+    g.globalAlpha = Math.max(0, 1 - t); g.strokeStyle = col; g.lineWidth = 1 + 1.2 * Math.min(m, 2);   // a ring that opens out
+    g.beginPath(); g.arc(ox, oy, 4 + 26 * Math.pow(m, 0.8) * Math.sqrt(t), 0, 7); g.stroke();
+    if (m >= 1.6) { g.globalAlpha = Math.max(0, 1 - t * 1.4) * 0.6; g.beginPath(); g.arc(ox, oy, 4 + 44 * Math.pow(m, 0.8) * Math.sqrt(t), 0, 7); g.stroke(); }
+    if (!still) {   // sparks: up and out for a gain, falling for a drop; more and faster the bigger the move
+      const n = Math.round(4 + 11 * Math.min(m, 2.5));
+      for (let q = 0; q < n; q++) {
         const r1 = ((f.seed + q * 37) % 101) / 101, r2 = ((f.seed * 3 + q * 53) % 89) / 89;
-        const ang = gain ? -Math.PI * (0.1 + 0.8 * r1) : Math.PI * 2 * r1, sp = 30 + 60 * r2;
+        const ang = gain ? -Math.PI * (0.1 + 0.8 * r1) : Math.PI * 2 * r1, sp = (18 + 40 * r2) * (0.6 + 0.5 * m);
         const px = ox + Math.cos(ang) * sp * t, py = oy + Math.sin(ang) * sp * t + (gain ? 10 : 70) * t * t;
-        g.globalAlpha = Math.max(0, 1 - t) * 0.9; g.fillRect(px - 1.5, py - 1.5, 3, 3);
+        g.globalAlpha = Math.max(0, 1 - t) * 0.9; burstBit(g, px, py, q, m, gain, col, t);
       }
     }
     g.restore();
-    if (!big) return;
-    const lift = gain ? -26 - 22 * t : 12 + 18 * t;
-    const word = gain ? w('Rally', music ? 'Heating up' : 'Rally') : w('Selloff', 'Cooling');
-    pill(ox, oy + lift, `${gain ? '▲' : '▼'} ${word} ${f.label}`, col, t < 0.75 ? 1 : Math.max(0, 1 - (t - 0.75) / 0.25));
+    if (f.kind === 'streakEnd') { pill(ox, oy - 34, w(`${f.label}-day streak ends`, `Streak over · ${f.label} days`), col, Math.max(0, 1 - t)); return; }
+    if (!label) return;
+    const fade = t < 0.7 ? 1 : Math.max(0, 1 - (t - 0.7) / 0.3);
+    if (m < 1) {   // small ones: the move in small type
+      g.save(); g.font = `600 ${Math.round(9 + 3 * m)}px Geist, system-ui, sans-serif`; g.textAlign = 'center'; g.fillStyle = col; g.globalAlpha = 0.95 * fade;
+      g.fillText(`${gain ? '▲' : '▼'} ${f.label}`, ox, gain ? oy - 12 - 10 * t : oy + 18 + 8 * t); g.restore();
+      return;
+    }
+    const lift = gain ? -26 - 22 * t - 8 * (m - 1) : 12 + 18 * t;
+    const word = m >= 2 ? (gain ? w('Moonshot', music && skin === 'casino' ? 'JACKPOT' : 'On fire') : w('Crash', 'Freefall')) : gain ? w('Rally', music ? 'Heating up' : 'Rally') : w('Selloff', 'Cooling');
+    const bb = pill(ox, oy + lift, `${gain ? '▲' : '▼'} ${word} ${f.label}`, col, fade, Math.min(1.6, 0.85 + 0.3 * m));
+    if (gain) songLine(bb, f.song, col, fade);
   });
+  if (zoom) setZoom(p, zoom.z, zoom.ox, zoom.oy, zoom.sx, zoom.sy); else setZoom(p, 1, 0, 0);
 }
 
 // pointer: hover shows the day on both charts, drag zooms, wheel zooms, double-click resets
@@ -1099,7 +1562,7 @@ function drawCard() {
   const cv = document.createElement('canvas'); cv.width = 1080; cv.height = 1350;
   const g = cv.getContext('2d'), music = MUSIC();
   const col = v => cssColor(v);
-  const line = cssColor(!music ? ((L.return_30 || 0) >= 0 ? '--up' : '--down') : skin === 'print' ? '--ink' : skin === 'radio' || skin === 'seasons' ? '--accent' : '--gc');
+  const line = cssColor(!music ? ((L.return_30 || 0) >= 0 ? '--up' : '--down') : '--accent');
   const display = getComputedStyle($('name')).fontFamily || 'Geist, sans-serif';
   const bodyFont = 'Geist, system-ui, sans-serif';
   g.fillStyle = col('--bg'); g.fillRect(0, 0, 1080, 1350);
@@ -1264,7 +1727,9 @@ function startReplay() {
 function replayTick(now) {
   if (!rp) return;
   const dt = Math.min(100, Math.max(0, now - rp.last)); rp.last = now;
-  rp.t = Math.min(rp.t1, rp.t + (rp.t1 - rp.t0) * dt * speed / rp.dur);
+  const since = rp.hit ? now - rp.hit : 1e9, len = rp.hitLen || 700, floor = rp.hitFloor || 0.08;
+  const slow = since < len ? floor + (1 - floor) * Math.pow(since / len, 2) : 1;
+  rp.t = Math.min(rp.t1, rp.t + (rp.t1 - rp.t0) * dt * speed * slow / rp.dur);
   shownPanes().forEach(p => (p.events || []).forEach((e, j) => { if (e.ms <= rp.t && !p.fired.has(j)) { p.fired.add(j); spawnFx(p, e, now); } }));
   shownPanes().forEach(p => drawChart(p, null));
   if (rp.t < rp.t1) { rp.raf = requestAnimationFrame(replayTick); return; }
@@ -1400,12 +1865,12 @@ function toggleSide(side) {
   store.set(side + 'Closed', closed);
   redraw();
 }
-// the three-line button opens the menu: watchlist, charts, mode and theme, layouts and the rest
+// the three-line button opens the menu: watchlist, charts, theme, layouts and the rest
 const sideMenu = $('side-menu');
 function syncMenu() {
   $('m-wl').checked = narrow() ? app.classList.contains('left-open') : !app.classList.contains('left-closed');
   $('m-split').checked = split;
-  $('m-skin').value = skin; $('m-skin-row').hidden = !MUSIC();
+  $('m-skin').value = skin;
 }
 function openMenu(open) {
   sideMenu.hidden = !open; $('menu-bg').hidden = !open;
@@ -1421,7 +1886,7 @@ $('m-ov').addEventListener('click', () => { openMenu(false); if (!board.mods.cha
 $('m-skin').addEventListener('change', e => { skin = e.target.value; store.set('skin', skin); applyMode(); });
 $('m-recap').addEventListener('click', () => { openMenu(false); $('recap-open').click(); });
 $('m-own').addEventListener('click', () => { openMenu(false); $('own-dlg').showModal(); });
-sideMenu.addEventListener('click', e => { if (e.target.closest('[data-preset], [data-set-mode]')) setTimeout(syncMenu, 0); if (e.target.closest('[data-preset]')) openMenu(false); });
+sideMenu.addEventListener('click', e => { if (e.target.closest('[data-preset]')) setTimeout(syncMenu, 0); if (e.target.closest('[data-preset]')) openMenu(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sideMenu.hidden) openMenu(false); });
 $('backdrop').addEventListener('click', closeDrawers);
 
@@ -1612,7 +2077,71 @@ ro.observe($('brush'));
 let netTimer = 0;
 new ResizeObserver(() => { clearTimeout(netTimer); netTimer = setTimeout(() => { if (M && !$('pane-net').hidden) drawNetwork(); }, 200); }).observe($('pane-net'));
 
-// ---------- the record, the now-playing bar and the mode switch ----------
+// ---------- page effects: snow, petals, fireflies or leaves (Seasons), bubbles (Deep sea), shooting stars (Galaxy) ----------
+// A see-through layer on top that never takes a click. Few, slow, faint particles; none when the system asks for less motion.
+const ambient = {cv: $('ambient'), parts: [], raf: 0, last: 0, kind: null};
+const AMBIENT_SKINS = ['seasons', 'sea', 'galaxy'];
+const ambientKind = () => skin === 'seasons' ? season : skin;
+function ambientOn() { return MUSIC() && AMBIENT_SKINS.includes(skin) && !matchMedia('(prefers-reduced-motion: reduce)').matches; }
+function seedAmbient() {
+  const kind = ambientKind(), W = innerWidth, H = innerHeight;
+  const n = kind === 'galaxy' ? 3 : Math.round(Math.min(46, Math.max(14, W * H / 42000)));
+  const rnd = (a, b) => a + Math.random() * (b - a), pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const cols = {spring: ['#ffd1e0', '#ffc0d6', '#fbe3ec', '#8edfc0'], summer: ['#efc488', '#ffe2a8', '#fff1c9'], autumn: ['#ffb89d', '#e8894f', '#c9643b', '#efc488'],
+    winter: ['#ffffff', '#e6f6ff', '#8fd6ff'], sea: ['#bff4ff', '#8fe9ff', '#ffffff'], galaxy: ['#ffffff']}[kind];
+  ambient.parts = Array.from({length: n}, () => ({x: rnd(0, W), y: rnd(-H, H), r: rnd(0.6, 1), sp: rnd(0.6, 1.2), ph: rnd(0, 6.3), rot: rnd(0, 6.3), vr: rnd(-1, 1),
+    c: pick(cols), wait: rnd(1, 9)}));
+}
+function drawAmbient(now) {
+  const {cv} = ambient;
+  if (!ambientOn() || document.hidden) { ambient.raf = 0; cv.hidden = true; return; }
+  ambient.raf = requestAnimationFrame(drawAmbient);
+  if (now - ambient.last < 33) return;   // about 30 frames a second is plenty for drifting things
+  const dt = Math.min(0.1, (now - (ambient.last || now)) / 1000); ambient.last = now;
+  const dpr = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const kind = ambientKind();
+  if (ambient.kind !== kind) { ambient.kind = kind; seedAmbient(); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const t = now / 1000;
+  ambient.parts.forEach(p => {
+    if (kind === 'galaxy') {   // now and then a shooting star crosses the sky
+      p.wait -= dt;
+      if (p.wait > 0) return;
+      if (p.wait > -dt * 1.5) { p.x = Math.random() * W * 0.8; p.y = Math.random() * H * 0.35; p.ang = 0.35 + Math.random() * 0.35; }
+      const age = -p.wait, len = 140, sp = 900, hx = p.x + Math.cos(p.ang) * sp * age, hy = p.y + Math.sin(p.ang) * sp * age;
+      const tr = g.createLinearGradient(hx, hy, hx - Math.cos(p.ang) * len, hy - Math.sin(p.ang) * len); tr.addColorStop(0, 'rgba(255,255,255,.9)'); tr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.strokeStyle = tr; g.lineWidth = 1.6; g.beginPath(); g.moveTo(hx, hy); g.lineTo(hx - Math.cos(p.ang) * len, hy - Math.sin(p.ang) * len); g.stroke();
+      if (age > 1.1) p.wait = 4 + Math.random() * 9;
+      return;
+    }
+    if (kind === 'winter') { p.y += 26 * p.sp * dt; p.x += Math.sin(t * 0.8 + p.ph) * 14 * dt; }
+    else if (kind === 'spring') { p.y += 20 * p.sp * dt; p.x += (Math.sin(t * 0.6 + p.ph) * 22 + 10) * dt; p.rot += p.vr * 1.2 * dt; }
+    else if (kind === 'summer') { p.y -= 6 * p.sp * dt; p.x += Math.sin(t * 0.5 + p.ph) * 12 * dt; }
+    else if (kind === 'sea') { p.y -= 34 * p.sp * dt; p.x += Math.sin(t * 1.4 + p.ph) * 18 * dt; }
+    else { p.y += 30 * p.sp * dt; p.x += Math.sin(t * 0.9 + p.ph) * 30 * dt; p.rot += p.vr * 2 * dt; }
+    if (p.y > H + 20) { p.y = -20; p.x = Math.random() * (W + 200); }
+    if (p.y < -20) { p.y = H + 20; p.x = Math.random() * W; }
+    if (p.x > W + 20) p.x = -20; if (p.x < -40) p.x = W + 20;
+    g.save(); g.translate(p.x, p.y); g.fillStyle = p.c;
+    if (kind === 'winter') { g.globalAlpha = 0.7; g.beginPath(); g.arc(0, 0, 1.2 + 1.6 * p.r, 0, 7); g.fill(); }
+    else if (kind === 'spring') { g.rotate(p.rot); g.globalAlpha = 0.75; g.beginPath(); g.ellipse(0, 0, 4 * p.r + 1.5, 2.2 * p.r + 1, 0, 0, 7); g.fill(); }
+    else if (kind === 'summer') { const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.3 + p.ph)); const gl = g.createRadialGradient(0, 0, 0, 0, 0, 7); gl.addColorStop(0, p.c); gl.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = tw * 0.8; g.fillStyle = gl; g.beginPath(); g.arc(0, 0, 7, 0, 7); g.fill(); g.fillStyle = '#fff6dc'; g.beginPath(); g.arc(0, 0, 1.2, 0, 7); g.fill(); }
+    else if (kind === 'sea') { const r = 2 + 4 * p.r; g.globalAlpha = 0.5; g.strokeStyle = p.c; g.lineWidth = 1; g.beginPath(); g.arc(0, 0, r, 0, 7); g.stroke();
+      g.globalAlpha = 0.7; g.fillStyle = '#ffffff'; g.beginPath(); g.arc(-r * 0.35, -r * 0.35, r * 0.25, 0, 7); g.fill(); }
+    else { g.rotate(p.rot); g.globalAlpha = 0.75; const s = 4 + 3 * p.r; g.beginPath(); g.moveTo(0, -s); g.quadraticCurveTo(s * 0.9, 0, 0, s); g.quadraticCurveTo(-s * 0.9, 0, 0, -s); g.fill();
+      g.strokeStyle = 'rgba(60,25,10,.45)'; g.lineWidth = 0.7; g.beginPath(); g.moveTo(0, -s); g.lineTo(0, s + 2); g.stroke(); }
+    g.restore();
+  });
+}
+function syncAmbient() {
+  const on = ambientOn(); ambient.cv.hidden = !on;
+  if (on && !ambient.raf) { ambient.last = 0; ambient.raf = requestAnimationFrame(drawAmbient); }
+}
+document.addEventListener('visibilitychange', () => { syncAmbient(); startFx(); });
+
+// ---------- the record, the now-playing bar and the theme ----------
 function fillDisc(el, a) {
   el.style.setProperty('--g', a.color || (a.kind === 'index' ? idxColor[a.ticker] : idxColor[a.index]) || '#777');
   el.innerHTML = a.image ? `<img src="${esc(a.image)}" alt="">` : `<span class="mono">${esc(initials(a.kind === 'index' ? a.genre : a.name))}</span>`;
@@ -1639,11 +2168,15 @@ function drawNowPlaying() {
   if (hot) { $('np-up').dataset.t = hot.ticker; $('np-up').innerHTML = `Heating up${g ? ' in ' + esc(g.genre) : ''}: <b>${esc(hot.name)}</b> <span class="up">${pct(hot.latest.return_30)}</span>`; }
 }
 function applyMode() {
-  root.dataset.mode = mode; root.dataset.skin = skin; root.dataset.season = SEASON;
-  document.querySelectorAll('.mode [data-set-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setMode === mode)));
-  $('skin').value = skin;
-  $('skin-pick').hidden = !MUSIC();
-  $('m-skin').value = skin; $('m-skin-row').hidden = !MUSIC();
+  mode = skin === 'trader' ? 'trader' : 'music';
+  root.dataset.mode = mode; root.dataset.skin = skin; root.dataset.season = season;
+  const seasonal = MUSIC() && skin === 'seasons';
+  $('season-btn').hidden = !seasonal; $('m-season-row').hidden = !seasonal;
+  $('season-btn').querySelector('span').textContent = SEASON_NAMES[season];
+  $('season-btn').title = `Season colors: ${SEASON_NAMES[season]}. Click for the next season.`;
+  document.querySelectorAll('[data-season-pick]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.seasonPick === season)));
+  syncAmbient();
+  $('skin').value = skin; $('m-skin').value = skin;
   document.querySelectorAll('[data-m]').forEach(el => { if (el.dataset.t0 == null) el.dataset.t0 = el.textContent; el.textContent = MUSIC() ? el.dataset.m : el.dataset.t0; });
   $('q').placeholder = w('Search ticker, artist or genre', 'Search an artist or genre');
   if (!M) return;
@@ -1656,10 +2189,9 @@ function applyMode() {
   if (!$('pane-world').hidden) drawWorld();
   if (!$('pane-heat').hidden) drawHeatmap();
 }
-document.querySelectorAll('.mode [data-set-mode]').forEach(b => b.addEventListener('click', () => {
-  if (mode === b.dataset.setMode) return;
-  mode = b.dataset.setMode; store.set('mode', mode); applyMode();
-}));
 $('skin').addEventListener('change', e => { skin = e.target.value; store.set('skin', skin); applyMode(); });
+const setSeason = s => { season = s; store.set('season', s); applyMode(); };
+$('season-btn').addEventListener('click', () => setSeason(SEASONS[(SEASONS.indexOf(season) + 1) % SEASONS.length]));
+document.querySelectorAll('[data-season-pick]').forEach(b => b.addEventListener('click', () => setSeason(b.dataset.seasonPick)));
 applyMode();
 }

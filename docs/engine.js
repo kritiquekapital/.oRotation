@@ -52,6 +52,7 @@ function build(plays, opts = {}) {
   // per artist: day -> [volume, minutes, starts, skips]
   const per = new Map();
   const real = [], songs = new Map();   // artist -> track -> real plays
+  const daySongs = new Map();   // artist -> day -> track -> minutes, for the song behind each day
   let lastDay = -Infinity;
   for (const p of plays) {
     if (!p.artist) continue;
@@ -62,6 +63,7 @@ function build(plays, opts = {}) {
     if (p.ms >= 30000) {
       c[0]++; c[1] += p.ms / 60000; real.push(p); if (d > lastDay) lastDay = d;
       if (p.track) { let s = songs.get(p.artist); if (!s) songs.set(p.artist, s = new Map()); s.set(p.track, (s.get(p.track) || 0) + 1); }
+      if (p.track) { let ds = daySongs.get(p.artist); if (!ds) daySongs.set(p.artist, ds = new Map()); let t = ds.get(d); if (!t) ds.set(d, t = new Map()); t.set(p.track, (t.get(p.track) || 0) + p.ms / 60000); }
     }
   }
   // artists only count once they have a real (30 s+) play
@@ -149,6 +151,14 @@ function build(plays, opts = {}) {
     };
     const tr = songs.get(a);
     if (tr) files[art.ticker].top_tracks = [...tr].sort((p, q) => q[1] - p[1]).slice(0, 5);
+    const ds = daySongs.get(a);
+    if (ds) {   // each day's top track, as a number into a short list of names
+      const best = [...ds].map(([d, t]) => [d, [...t].sort((p, q) => q[1] - p[1] || (p[0] < q[0] ? -1 : 1))[0][0]]).sort((p, q) => p[0] - q[0]);
+      const count = new Map(); best.forEach(([, t]) => count.set(t, (count.get(t) || 0) + 1));
+      const list = [...count.keys()].sort((p, q) => count.get(q) - count.get(p) || (p < q ? -1 : 1)), numOf = new Map(list.map((t, i) => [t, i]));
+      files[art.ticker].songs = list;
+      files[art.ticker].song_day = Object.fromEntries(best.map(([d, t]) => [iso(d), numOf.get(t)]));
+    }
     feed.push(...artistNews(art, rows.map(x => x.slice(0, 8)), rel));
   }
 

@@ -7,11 +7,24 @@
      and show pictures from itself and Deezer. Your data has nowhere else to go. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; connect-src 'self' https://ws.audioscrobbler.com; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>.oRotation</title>
-<meta name="claude:search" content=".oRotation is a full-screen trading terminal that treats music listening history as a stock market, laid out like TradingView: a resizable watchlist of artists and genre index funds on the left, a large price chart with crosshair, volume and a range slider in the middle, a news and network panel underneath, and quote details on the right. Artists are tickers, skips are short interest, releases are earnings days. A World tab maps where your artists come from, with regional exchanges such as New York, London, Seoul and Lagos, and currency pairs between regions. A Music mode keeps the same panels but reads like a music app, with Vinyl and Club themes, a spinning record for the open artist, equalizer volume bars and a now-playing bar.">
+<meta name="description" content="My Spotify listening as a stock market: artists are tickers, genres are indexes, skips are short interest.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rotation.ideo.cam/">
+<meta property="og:title" content=".oRotation">
+<meta property="og:description" content="My Spotify listening as a stock market: artists are tickers, genres are indexes, skips are short interest.">
+<meta property="og:image" content="https://rotation.ideo.cam/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Rotation market chart over the last year, with the artists heating up most.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://rotation.ideo.cam/og.png">
+<meta name="claude:search" content=".oRotation is a full-screen trading terminal that treats music listening history as a stock market, laid out like TradingView: a resizable watchlist of artists and genre index funds on the left, a large price chart with crosshair, volume and a range slider in the middle, a news and network panel underneath, and quote details on the right. Artists are tickers, skips are short interest, releases are earnings days. A World tab maps where your artists come from, with regional exchanges such as New York, London, Seoul and Lagos, and currency pairs between regions. A Trader theme uses market words; the music themes (Club, Metal, Y2K, Deep sea, Galaxy, Arcade, Radio, Terminal, Gilded, Casino and Seasons) keep the same panels but read like a music app, with a spinning record for the open artist, equalizer volume bars and a now-playing bar.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;800&family=Bebas+Neue&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,500&family=Geist:wght@400;500;700&family=Share+Tech+Mono&family=Special+Elite&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;800&family=Bebas+Neue&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,500&family=Fredoka:wght@500;700&family=Geist:wght@400;500;700&family=Limelight&family=Pirata+One&family=Press+Start+2P&family=Share+Tech+Mono&family=Special+Elite&family=Unbounded:wght@500;700&family=VT323&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-
+<!-- Umami analytics: paste your Umami tracking script tag here. Then add its host (for example
+     https://cloud.umami.is, or your own Umami address) to script-src AND connect-src in the
+     Content-Security-Policy line above, or the browser will block it. -->
 </head>
 <body>
 <header class="top">
@@ -23,11 +36,10 @@
     <datalist id="ticker-list"></datalist>
   </label>
   <div class="strip" id="economy" aria-label="Market summary"></div>
-  <div class="mode" role="group" aria-label="Mode">
-    <button data-set-mode="trader" aria-pressed="true">Trader</button><button data-set-mode="music" aria-pressed="false">Music</button>
-  </div>
-  <label class="skin-pick" id="skin-pick" hidden><span class="sr">Theme</span>
-    <select id="skin"><option value="vinyl">Vinyl</option><option value="club">Club</option><option value="booth">Booth</option><option value="darkroom">Darkroom</option><option value="print">Print</option><option value="cassette">Cassette</option><option value="radio">Radio</option><option value="seasons">Seasons</option></select>
+  <button id="season-btn" class="ghost season-btn" hidden><i aria-hidden="true"></i><span>Winter</span></button>
+
+  <label class="skin-pick" id="skin-pick"><span class="sr">Theme</span>
+    <select id="skin"><option value="trader">Trader</option><option value="club">Club</option><option value="metal">Metal</option><option value="y2k">Y2K</option><option value="sea">Deep sea</option><option value="galaxy">Galaxy</option><option value="arcade">Arcade</option><option value="radio">Radio</option><option value="terminal">Terminal</option><option value="gold">Gilded</option><option value="casino">Casino</option><option value="seasons">Seasons</option></select>
   </label>
   <button id="recap-open" class="ghost" title="Your year in review">Recap</button>
   <button id="own-open" class="ghost">Use my data</button>
@@ -74,7 +86,6 @@
         <h2 id="name">–</h2>
       </div>
       <div class="px"><span class="price" id="price">–</span><span class="chg" id="chg"></span></div>
-      <span class="vu" id="vu" aria-hidden="true"><i></i><b>VU</b></span>
       <p class="meta" id="meta"></p>
     </div>
     <div class="toolbar">
@@ -97,11 +108,13 @@
     <div class="chart-box" id="chart-box">
       <div class="pane" data-pane="0">
         <canvas id="chart" aria-label="Price chart. Drag across it to zoom into a period."></canvas>
+        <canvas class="fx" aria-hidden="true"></canvas>
         <div class="legend-line" id="tip"></div>
         <div class="chips" id="chips-0"></div>
       </div>
       <div class="pane" data-pane="1" hidden>
         <canvas id="chart2" aria-label="Second price chart. Drag across it to zoom into a period."></canvas>
+        <canvas class="fx" aria-hidden="true"></canvas>
         <div class="legend-line" id="tip2"></div>
         <div class="chips" id="chips-1"></div>
         <button class="pane-x" title="Close this chart" aria-label="Close the second chart">✕</button>
@@ -225,10 +238,12 @@
   <label class="switch"><input type="checkbox" id="m-split"><span>Two charts side by side</span></label>
   <button class="mi" id="m-ov">+ Add an overlay to the chart</button>
   <h3>Mode</h3>
-  <div class="mode seg" role="group" aria-label="Mode"><button data-set-mode="trader" aria-pressed="true">Trader</button><button data-set-mode="music" aria-pressed="false">Music</button></div>
-  <label class="mi-row" id="m-skin-row" hidden><span>Theme</span>
-    <select id="m-skin"><option value="vinyl">Vinyl</option><option value="club">Club</option><option value="booth">Booth</option><option value="darkroom">Darkroom</option><option value="print">Print</option><option value="cassette">Cassette</option><option value="radio">Radio</option><option value="seasons">Seasons</option></select>
+  <label class="mi-row" id="m-skin-row"><span>Theme</span>
+    <select id="m-skin"><option value="trader">Trader</option><option value="club">Club</option><option value="metal">Metal</option><option value="y2k">Y2K</option><option value="sea">Deep sea</option><option value="galaxy">Galaxy</option><option value="arcade">Arcade</option><option value="radio">Radio</option><option value="terminal">Terminal</option><option value="gold">Gilded</option><option value="casino">Casino</option><option value="seasons">Seasons</option></select>
   </label>
+  <div class="mi-row" id="m-season-row" hidden><span>Season</span>
+    <div class="mode seasons-pick" role="group" aria-label="Season colors"><button data-season-pick="winter">Winter</button><button data-season-pick="spring">Spring</button><button data-season-pick="summer">Summer</button><button data-season-pick="autumn">Autumn</button></div>
+  </div>
   <h3>Layout</h3>
   <div class="presets"><button data-preset="trading">Trading</button><button data-preset="chart">Chart focus</button><button data-preset="research">Research</button><button data-preset="all">Everything</button></div>
   <h3>More</h3>
@@ -277,6 +292,7 @@
   <div id="recap" class="recap"><p class="meta">Adding up your year…</p></div>
 </dialog>
 
+<canvas id="ambient" aria-hidden="true" hidden></canvas>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 <script src="own.js"></script>
