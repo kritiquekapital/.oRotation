@@ -289,6 +289,9 @@ dialog label input{margin-top:4px}
 :root[data-mode=music][data-genre=rock] .quote h2{font-family:'Bebas Neue',Impact,sans-serif;font-style:normal;font-weight:400;letter-spacing:.05em;font-size:34px}
 :root[data-mode=music][data-genre=pop]{--gpat:radial-gradient(circle,rgba(255,255,255,.85) 0 1.2px,transparent 1.8px) 0 0/22px 22px,radial-gradient(circle,rgba(255,255,255,.6) 0 .9px,transparent 1.4px) 11px 11px/22px 22px,linear-gradient(115deg,color-mix(in srgb,var(--gc) 45%,transparent),transparent 65%);--gfont:'Unbounded',Geist,sans-serif;--ganim:gtwinkle 2.2s ease-in-out infinite}
 :root[data-mode=music][data-genre=pop] .quote h2{font-family:'Unbounded',Geist,sans-serif;font-style:normal;font-weight:700;font-size:21px}
+:root[data-mode=music][data-genre=hyperpop]{--gpat:repeating-conic-gradient(color-mix(in srgb,var(--gc) 34%,transparent) 0 25%,transparent 0 50%) 0 0/12px 12px,linear-gradient(90deg,transparent,rgba(255,255,255,.35) 48%,color-mix(in srgb,var(--gc) 60%,transparent) 50%,transparent 52%) 0 0/180px 100% no-repeat;--gfont:'Unbounded',Geist,sans-serif;--ganim:gglitch 2.8s steps(1) infinite}
+:root[data-mode=music][data-genre=hyperpop] .quote h2{font-family:'Unbounded',Geist,sans-serif;font-style:normal;font-weight:700;text-transform:lowercase;letter-spacing:-.02em;font-size:21px}
+@keyframes gglitch{0%{background-position:0 0,-180px 0}20%{background-position:3px -2px,10% 0}21%{background-position:-4px 2px,60% 0}40%{background-position:0 0,35% 0}70%{background-position:6px 0,85% 0}71%{background-position:0 0,120% 0}}
 :root[data-mode=music][data-genre=other]{--gpat:linear-gradient(90deg,color-mix(in srgb,var(--gc) 30%,transparent),transparent 70%);--gfont:Geist,system-ui,sans-serif;--ganim:none}
 
 /* ---------- world markets ---------- */

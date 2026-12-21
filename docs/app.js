@@ -56,11 +56,12 @@ const LOOKS = [
   ['afro', /afro|reggae|dancehall|amapiano/i, '#3ccf8e'],
   ['jazz', /jazz|classical|blues/i, '#d9b45a'],
   ['rock', /rock|metal|grunge/i, '#ff5055'],
+  ['hyperpop', /hyperpop|pc music|digicore|bubblegum bass/i, '#c8ff3d'],
   ['pop', /pop/i, '#ff6fb5'],
 ];
 // World markets: one color per regional exchange, and a tile map of countries (column, row)
 const REGION_COLORS = {NYC: '#5b8def', SAO: '#ff9f43', LDN: '#e85d75', PAR: '#a78bfa', LOS: '#2ec27e', DXB: '#f7c948', SEL: '#ff6fb5', BOM: '#ff7f3f', SYD: '#3fd0e0'};
-const TILES = ('CA 2 0,US 2 1,MX 2 2,CU 3 2,JM 3 3,DO 4 3,PR 5 3,CO 4 4,VE 5 4,PE 4 5,BR 5 5,CL 4 6,AR 5 6,' +
+const TILES = ('CA 2 0,US 2 1,MX 2 2,CU 3 2,JM 3 3,DO 4 3,PR 5 3,BB 6 3,CO 4 4,VE 5 4,TT 6 4,PE 4 5,BR 5 5,CL 4 6,AR 5 6,' +
   'IS 8 0,DK 10 0,NO 11 0,SE 12 0,FI 13 0,RU 14 0,IE 8 1,GB 9 1,BE 10 1,NL 11 1,DE 12 1,PL 13 1,UA 14 1,' +
   'PT 8 2,ES 9 2,FR 10 2,IT 11 2,CH 12 2,AT 13 2,TR 14 2,CN 17 2,KR 18 2,JP 19 2,' +
   'MA 9 3,DZ 10 3,TN 11 3,EG 12 3,IL 13 3,LB 14 3,IR 15 3,PK 16 3,IN 17 3,HK 18 3,TW 19 3,' +

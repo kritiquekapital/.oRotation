@@ -23,7 +23,7 @@ function localDayFn(tz) {
 // World markets, the same list as scripts/regions.py. ticker: [exchange city, region, countries]
 const REGIONS = {
   NYC: ['New York', 'North America', 'US CA'],
-  SAO: ['São Paulo', 'Latin America & Caribbean', 'MX PR CO BR AR CL PE CU DO VE JM TT'],
+  SAO: ['São Paulo', 'Latin America & Caribbean', 'MX PR CO BR AR CL PE CU DO VE JM TT BB'],
   LDN: ['London', 'UK & Ireland', 'GB IE'],
   PAR: ['Paris', 'Europe', 'FR BE DE ES IT NL SE NO DK FI IS PT PL RU UA CH AT GR CZ HU RO RS HR'],
   LOS: ['Lagos', 'Africa', 'NG GH ZA KE SN CI CM TZ UG CD AO ET ML ZW'],
