@@ -16,7 +16,7 @@ const store = {get: k => { try { return JSON.parse(localStorage.getItem('rot.' +
 const narrow = () => matchMedia('(max-width: 900px)').matches;
 
 let M, cur = null, view = null, idxColor = {}, compare = false, newsMode = 'mine', newsShown = 30;
-let wlKind = 'all', wlSort = store.get('wlSort') || 'default', wlFilter = '';
+let wlKind = 'all', wlSort = store.get('wlSort') || 'default', wlFilter = '', wlQuietOpen = false;
 const cache = {};
 
 // ---------- themes: Trader is the plain terminal with market words; every other theme uses music words and its own look ----------
@@ -130,8 +130,9 @@ function emptyMarket() {
   $('empty-own').addEventListener('click', () => $('own-dlg').showModal());
 }
 
-function start(data, files, label) {
+function start(data, files, label, who) {
   M = data;
+  drawWho(who);
   for (const k of Object.keys(cache)) delete cache[k];
   if (files) Object.assign(cache, files);
   idxColor = {}; cur = null; newsMode = 'mine';
@@ -159,7 +160,15 @@ function start(data, files, label) {
   stopReplay(false);
   restoreCharts((fromHash || M.indexes[0]).ticker, fromHash && fromHash.ticker);
 }
-window.Ticker = {load: (market, files, label) => { document.documentElement.classList.remove('no-market'); start(market, files, label); }, reload: () => loadSiteMarket()};
+// the random listener's profile, as a card on the board (hidden for real data and the plain sample)
+function drawWho(who) {
+  const el = $('who');
+  if (!who || !who.traits || !who.traits.length) { el.hidden = true; return; }
+  $('who-traits').innerHTML = who.traits.map(t => `<li><i aria-hidden="true">${esc(t.icon)}</i><span><small>${esc(t.label)}</small>${esc(t.text)}</span></li>`).join('');
+  el.hidden = false;
+}
+$('who-x').addEventListener('click', () => { $('who').hidden = true; });
+window.Ticker = {load: (market, files, label, who) => { document.documentElement.classList.remove('no-market'); start(market, files, label, who); }, reload: () => loadSiteMarket()};
 loadSiteMarket();
 
 // ---------- opening a ticker ----------
@@ -277,9 +286,14 @@ function drawWatchlist() {
     return `<li role="option" tabindex="-1" data-t="${esc(a.ticker)}" aria-selected="false"><span class="t">${a.image ? `<img class="av" src="${esc(a.image)}" alt="" loading="lazy" style="border-color:${color || 'transparent'}">` : `<i class="dot" style="background:${color || 'var(--mute)'}"></i>`}${esc(main)}<small>${esc(sub)}</small></span>` +
       `<span class="n">${num(p, p >= 100 ? 1 : 2)}</span><span class="n ${cls(a.latest.return_30)}">${pct(a.latest.return_30)}</span></li>`;
   };
-  $('wl').innerHTML = (idx.length ? `<li class="sec" aria-hidden="true">${w('Indexes', 'Genres')}</li>` + idx.map(row).join('') : '') +
-    (reg.length ? `<li class="sec" aria-hidden="true">${w('World exchanges', 'Around the world')}</li>` + reg.map(row).join('') : '') +
-    (art.length ? `<li class="sec" aria-hidden="true">Artists · ${art.length}</li>` + art.map(row).join('') : '') ||
+  // anything at zero right now (not played lately) drops into one folded "Quiet" group at the bottom,
+  // so the list doesn't fill with empties; a filter search opens it
+  const quiet = [], loud = list => list.filter(a => ((a.kind === 'index' ? a.latest.level : a.latest.price) || 0) >= 0.005 || (quiet.push(a), false));
+  const I = loud(idx), Rg = loud(reg), Ar = loud(art), open = wlQuietOpen || !!wlFilter;
+  $('wl').innerHTML = ((I.length ? `<li class="sec" aria-hidden="true">${w('Indexes', 'Genres')}</li>` + I.map(row).join('') : '') +
+    (Rg.length ? `<li class="sec" aria-hidden="true">${w('World exchanges', 'Around the world')}</li>` + Rg.map(row).join('') : '') +
+    (Ar.length ? `<li class="sec" aria-hidden="true">${w('Artists', 'Artists')} · ${Ar.length}</li>` + Ar.map(row).join('') : '') +
+    (quiet.length ? `<li class="sec quiet-sec"><button class="quiet-tog" aria-expanded="${open}">${open ? '▾' : '▸'} ${w('Not trading now', 'Quiet lately')} · ${quiet.length}</button></li>` + (open ? quiet.map(row).join('') : '') : '')) ||
     '<li class="sec">No matches</li>';
   markSelected();
 }
@@ -394,15 +408,16 @@ function drawPeriod() {
   $('period').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('');
 }
 
-// ---------- main chart: one chart, or two side by side, each with overlays ----------
-// Both charts share the time range. The watchlist and search load into the selected chart (outlined when split).
+// ---------- main chart: one to four charts in a grid, each with overlays ----------
+// All charts share the time range. The watchlist and search load into the selected chart (outlined when there are several).
 const OV_COLORS = ['#ffb020', '#36c5f0', '#e86bff', '#7bd389', '#ff6b81', '#c7a4ff', '#f7e26b', '#5ee0c8'];
-const panes = [0, 1].map(k => ({k, el: document.querySelector(`.pane[data-pane="${k}"]`), cv: $(k ? 'chart2' : 'chart'), tip: $(k ? 'tip2' : 'tip'),
+const MAX_CHARTS = 4;
+const panes = [0, 1, 2, 3].map(k => ({k, el: document.querySelector(`.pane[data-pane="${k}"]`), cv: $(k ? 'chart' + (k + 1) : 'chart'), tip: $(k ? 'tip' + (k + 1) : 'tip'),
   chips: $('chips-' + k), data: null, overlays: [], fx: [], events: [], runs: [], fired: new Set(), hint: false}));
-let active = 0, split = false;
+let active = 0, nCharts = 1, split = false;   // split: more than one chart showing
 const P = () => panes[active];
-const shownPanes = () => split ? panes : [panes[0]];
-const saveCharts = () => store.set('charts', {split, t: panes.map(p => p.data ? p.data.meta.ticker : null), ov: panes.map(p => p.overlays.map(o => o.meta.ticker))});
+const shownPanes = () => panes.slice(0, nCharts);
+const saveCharts = () => store.set('charts', {n: nCharts, split, t: shownPanes().map(p => p.data ? p.data.meta.ticker : null), ov: shownPanes().map(p => p.overlays.map(o => o.meta.ticker))});
 
 async function loadTicker(ticker) {
   const a = M.byTicker[ticker];
@@ -436,29 +451,44 @@ function lineColorOf(d, up) {
 }
 
 function markPanes() {
+  split = nCharts > 1;
   $('chart-box').classList.toggle('split', split);
-  panes[1].el.hidden = !split;
-  panes.forEach(p => p.el.classList.toggle('on', split && p.k === active));
-  $('split').setAttribute('aria-pressed', String(split));
-  $('split').textContent = split ? '◫ One chart' : '◫ Split';
-  $('m-split').checked = split;
+  $('chart-box').dataset.n = nCharts;
+  panes.forEach(p => { p.el.hidden = p.k >= nCharts; p.el.classList.toggle('on', split && p.k === active); });
+  $('split').disabled = nCharts >= MAX_CHARTS;
+  $('split').textContent = nCharts >= MAX_CHARTS ? '◫ 4 charts' : '◫ Add chart';
+  $('split').title = nCharts >= MAX_CHARTS ? 'Four charts is the most. Close one with its ✕ to add another.' : 'Add a chart next to the ones showing (up to four)';
+  $('m-charts').value = String(nCharts);
 }
 function selectPane(k) {
   if (k === active || !panes[k].data) return;
   active = k; cur = P().data; markPanes();
   openTicker(cur.meta.ticker);
 }
-function setSplit(on) {
+function addChart() {   // a new chart, a copy of the selected one, selected so the next pick lands there
+  if (nCharts >= MAX_CHARTS || !P().data) return;
   stopReplay(false);
-  split = on;
-  if (on) {   // duplicate the open chart into the right half and select it, so the next pick lands there
-    panes[1].data = panes[active].data;
-    panes[1].overlays = panes[active].overlays.map(o => ({...o}));
-    panes[1].hint = true; active = 1;
-  } else { active = 0; panes[1].overlays = []; panes[1].hint = false; }
+  const src = P(), p = panes[nCharts];
+  p.data = src.data; p.overlays = src.overlays.map(o => ({...o})); p.hint = true; p.fx = [];
+  nCharts++; active = p.k;
   cur = P().data; markPanes(); saveCharts();
+  openTicker(cur.meta.ticker);
+}
+function closeChart(k) {   // the charts after it move up a place
+  if (nCharts <= 1) return;
+  stopReplay(false);
+  for (let i = k; i < nCharts - 1; i++) { const a = panes[i], b = panes[i + 1]; a.data = b.data; a.overlays = b.overlays; a.hint = b.hint; a.fx = []; }
+  const last = panes[nCharts - 1]; last.data = null; last.overlays = []; last.hint = false; last.fx = [];
+  nCharts--; if (active >= nCharts || active === k) active = Math.max(0, Math.min(k, nCharts - 1));
+  cur = P().data; markPanes(); drawChips(); saveCharts();
   if (cur) openTicker(cur.meta.ticker);
 }
+function setCharts(n) {   // the menu's chart count
+  n = Math.max(1, Math.min(MAX_CHARTS, n));
+  while (nCharts < n && P().data) addChart();
+  while (nCharts > n) closeChart(nCharts - 1);
+}
+const setSplit = on => setCharts(on ? Math.max(2, nCharts) : 1);
 function drawChips() {
   panes.forEach(p => {
     p.chips.innerHTML = p.overlays.map((o, j) => `<span class="ovc" style="--c:${ovCol(o, j)}"><i></i>${esc(nameOf(o.meta))}<button data-ov-x="${esc(o.meta.ticker)}" data-pane="${p.k}" aria-label="Remove ${esc(nameOf(o.meta))} from the chart">✕</button></span>`).join('');
@@ -478,22 +508,22 @@ function removeOverlay(ticker, k) {
   panes[k].overlays = panes[k].overlays.filter(o => o.meta.ticker !== ticker);
   drawChips(); saveCharts(); redraw();
 }
-// after a new market loads: put back the charts you had (split, both tickers, overlays) where they still exist
+// after a new market loads: put back the charts you had (how many, their tickers, overlays) where they still exist
 async function restoreCharts(first, fromHash) {
   const saved = store.get('charts') || {};
   const ok = t => t && M.byTicker[t];
   if (ok((saved.t || [])[0]) && (!fromHash || saved.t.includes(fromHash))) first = saved.t[0];
   panes.forEach(p => { p.data = null; p.overlays = []; p.fx = []; p.hint = false; });
-  split = !!saved.split && !!ok((saved.t || [])[1]);
-  active = 0; markPanes();
+  const more = (saved.t || []).slice(1, saved.n || (saved.split ? 2 : 1)).filter(ok).slice(0, MAX_CHARTS - 1);
+  nCharts = 1 + more.length; active = 0; markPanes();
   await openTicker(first);
-  if (split) {
-    active = 1; markPanes();
-    await openTicker(saved.t[1]);
-    for (const t of (saved.ov || [])[1] || []) if (ok(t)) await addOverlay(t, 1);
-    active = 0; cur = panes[0].data; markPanes();
-    await openTicker(first);
+  for (let k = 1; k < nCharts; k++) {
+    active = k; markPanes();
+    await openTicker(more[k - 1]);
+    const orig = saved.t.indexOf(more[k - 1]);
+    for (const t of (saved.ov || [])[orig] || []) if (ok(t)) await addOverlay(t, k);
   }
+  if (nCharts > 1) { active = 0; cur = panes[0].data; markPanes(); await openTicker(first); }
   for (const t of (saved.ov || [])[0] || []) if (ok(t)) await addOverlay(t, 0);
 }
 
@@ -1364,9 +1394,9 @@ panes.forEach(p => {
 $('chart-box').addEventListener('click', e => {
   const x = e.target.closest('[data-ov-x]');
   if (x) { removeOverlay(x.dataset.ovX, +x.dataset.pane); return; }
-  if (e.target.closest('.pane-x')) setSplit(false);
+  const px = e.target.closest('.pane-x'); if (px) closeChart(+px.closest('.pane').dataset.pane);
 });
-$('split').addEventListener('click', () => setSplit(!split));
+$('split').addEventListener('click', () => addChart());
 
 // overlay picker: type a ticker, or pick its genre or one of your top artists
 const ovPop = $('ov-pop');
@@ -1380,7 +1410,7 @@ function drawOvSuggest() {
   picks.push(...M.artists.filter(x => x.latest.tier !== 'delisted').sort((x, y) => y.latest.price - x.latest.price).slice(0, 8).map(x => x.ticker));
   const list = [...new Set(picks)].filter(t => !have.has(t)).slice(0, 8);
   $('ov-sug').innerHTML = list.map(t => `<button class="chip" data-ov-add="${esc(t)}">${esc(nameOf(M.byTicker[t]))}</button>`).join('');
-  $('ov-note').textContent = p.overlays.length >= 6 ? 'That’s the most for one chart (6).' : split ? `Adds to the ${active ? 'right' : 'left'} chart.` : '';
+  $('ov-note').textContent = p.overlays.length >= 6 ? 'That’s the most for one chart (6).' : split ? `Adds to chart ${active + 1}, the outlined one.` : '';
 }
 function toggleOv(open) {
   ovPop.hidden = !open; $('ov-add').setAttribute('aria-expanded', String(open));
@@ -1455,7 +1485,7 @@ function drawNetwork() {
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const shown = [...M.artists].sort((a, b) => (b.latest.market_share_90 || 0) - (a.latest.market_share_90 || 0)).slice(0, 60);
   const nodes = shown.map((a, i) => ({
-    t: a.ticker, name: a.name, color: idxColor[a.index] || COLORS[8],
+    t: a.ticker, name: a.name, g: a.index, genre: a.genre, color: idxColor[a.index] || COLORS[8],
     r: 5 + Math.sqrt(a.latest.market_share_90 || 0) * Math.min(W, H) / 7,
     x: W / 2 + Math.cos(i * 2.4) * W * 0.3, y: H / 2 + Math.sin(i * 2.4) * H * 0.3, vx: 0, vy: 0,
   }));
@@ -1475,16 +1505,30 @@ function drawNetwork() {
     }
     for (const n of nodes) {
       n.vx += (W / 2 - n.x) * 0.008; n.vy += (H / 2 - n.y) * 0.02;
-      n.x = Math.min(W - n.r - 4, Math.max(n.r + 4, n.x + n.vx * cool)); n.y = Math.min(H - n.r - 14, Math.max(n.r + 4, n.y + n.vy * cool));
+      n.x = Math.min(W - n.r - 4, Math.max(n.r + 4, n.x + n.vx * cool)); n.y = Math.min(H - n.r - 36, Math.max(n.r + 4, n.y + n.vy * cool));   // room at the bottom for the key
       n.vx *= 0.6; n.vy *= 0.6;
     }
   }
   svg.innerHTML =
     links.map(l => `<line x1="${l.s.x}" y1="${l.s.y}" x2="${l.t.x}" y2="${l.t.y}" stroke-width="${0.5 + l.w * 4}"/>`).join('') +
-    nodes.map(n => `<g><circle data-t="${esc(n.t)}" cx="${n.x}" cy="${n.y}" r="${n.r}" fill="${n.color}" tabindex="0"${cur && cur.meta.ticker === n.t ? ' class="sel"' : ''}><title>${esc(n.name)}</title></circle>` +
+    nodes.map(n => `<g data-g="${esc(n.g)}"><circle data-t="${esc(n.t)}" cx="${n.x}" cy="${n.y}" r="${n.r}" fill="${n.color}" tabindex="0"${cur && cur.meta.ticker === n.t ? ' class="sel"' : ''}><title>${esc(n.name)} · ${esc(n.genre)}</title></circle>` +
       `<text x="${n.x}" y="${n.y + n.r + 12}" text-anchor="middle">${esc(n.t)}</text></g>`).join('');
-  $('legend').innerHTML = M.indexes.filter(x => x.genre !== 'Total market').map(x => `<i style="background:${idxColor[x.ticker]}"></i>${esc(x.genre)}`).join('');
+  // the key: one row of genre chips, only the genres on the map, most artists first. Hover one to light up its artists.
+  const count = {}; nodes.forEach(n => { count[n.g] = (count[n.g] || 0) + 1; });
+  $('legend').innerHTML = M.indexes.filter(x => count[x.ticker]).sort((p, q) => count[q.ticker] - count[p.ticker])
+    .map(x => `<span class="lg" data-g="${esc(x.ticker)}" tabindex="0"><i style="background:${idxColor[x.ticker]}"></i>${esc(x.genre)} <small>${count[x.ticker]}</small></span>`).join('');
 }
+// hovering a genre chip, or an artist, lights up that genre on the map and dims the rest
+function netFocus(g) {
+  $('net').classList.toggle('focus', !!g);
+  $('net').querySelectorAll('g[data-g]').forEach(el => el.classList.toggle('hl', el.dataset.g === g));
+  $('legend').querySelectorAll('.lg').forEach(el => el.classList.toggle('hl', el.dataset.g === g));
+}
+['pointerover', 'focusin'].forEach(ev => {
+  $('legend').addEventListener(ev, e => { const c = e.target.closest('.lg'); netFocus(c ? c.dataset.g : null); });
+  $('net').addEventListener(ev, e => { const c = e.target.closest('g[data-g]'); netFocus(c ? c.dataset.g : null); });
+});
+['pointerleave', 'focusout'].forEach(ev => { $('legend').addEventListener(ev, () => netFocus(null)); $('net').addEventListener(ev, () => netFocus(null)); });
 
 // ---------- world markets: a tile map, the exchanges and currency pairs ----------
 function drawWorld() {
@@ -1838,6 +1882,7 @@ document.querySelectorAll('.wl-cols [data-sort]').forEach(b => b.addEventListene
   wlSort = wlSort === b.dataset.sort ? 'default' : b.dataset.sort; store.set('wlSort', wlSort); drawWatchlist();
 }));
 $('wl-filter').addEventListener('input', e => { wlFilter = e.target.value.trim(); drawWatchlist(); });
+$('wl').addEventListener('click', e => { if (e.target.closest('.quiet-tog')) { wlQuietOpen = !wlQuietOpen; drawWatchlist(); } });
 $('wl').addEventListener('click', e => { const li = e.target.closest('li[data-t]'); if (li) openTicker(li.dataset.t); });
 $('wl').addEventListener('keydown', e => {
   const items = [...$('wl').querySelectorAll('li[data-t]')], i = items.findIndex(li => li.dataset.t === cur?.meta.ticker);
@@ -1870,7 +1915,7 @@ function toggleSide(side) {
 const sideMenu = $('side-menu');
 function syncMenu() {
   $('m-wl').checked = narrow() ? app.classList.contains('left-open') : !app.classList.contains('left-closed');
-  $('m-split').checked = split;
+  $('m-charts').value = String(nCharts);
   $('m-skin').value = skin;
 }
 function openMenu(open) {
@@ -1882,7 +1927,7 @@ $('left-toggle').addEventListener('click', () => openMenu(sideMenu.hidden));
 $('menu-close').addEventListener('click', () => openMenu(false));
 $('menu-bg').addEventListener('click', () => openMenu(false));
 $('m-wl').addEventListener('change', () => { if (narrow()) openMenu(false); toggleSide('left'); syncMenu(); });
-$('m-split').addEventListener('change', e => { openMenu(false); setSplit(e.target.checked); });
+$('m-charts').addEventListener('change', e => { openMenu(false); setCharts(+e.target.value); });
 $('m-ov').addEventListener('click', () => { openMenu(false); if (!board.mods.chart.open) setOpen('chart', true); setTimeout(() => toggleOv(true), 0); });
 $('m-skin').addEventListener('change', e => { skin = e.target.value; store.set('skin', skin); applyMode(); });
 $('m-recap').addEventListener('click', () => { openMenu(false); $('recap-open').click(); });
@@ -1927,14 +1972,27 @@ const presetLayout = name => ({
 });
 let board = store.get('board');
 if (!board || !board.mods || !Array.isArray(board.z) || MODS.some(k => !board.mods[k])) board = presetLayout('trading');
+const fixOrder = () => {   // the stacked order on a phone: every module once
+  const o = Array.isArray(board.order) ? board.order.filter((k, i, a) => MODS.includes(k) && a.indexOf(k) === i) : [];
+  board.order = o.concat(MODS.filter(k => !o.includes(k)));
+};
+fixOrder();
 const saveBoard = () => store.set('board', board);
 const modEl = k => $('mod-' + k), bodyEl = k => modEl(k).querySelector('.mod-body');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 function placeMod(k) {
-  const el = modEl(k), m = board.mods[k];
+  const el = modEl(k), m = board.mods[k], phone = narrow(), col = phone && !!m.col;
   el.hidden = !m.open;
-  bodyEl(k).hidden = !m.open;   // the rest of the page checks a module's body to know whether it's showing
+  bodyEl(k).hidden = !m.open || col;   // the rest of the page checks a module's body to know whether it's showing
+  el.classList.toggle('collapsed', col);
+  el.style.order = phone ? String(board.order.indexOf(k)) : '';
+  const x = el.querySelector('[data-act=close]'), nm = MOD_NAMES[k][MUSIC() ? 1 : 0];
+  x.textContent = phone ? (col ? '▸' : '▾') : '✕';
+  x.title = phone ? (col ? 'Expand' : 'Collapse') : 'Close';
+  x.setAttribute('aria-label', `${phone ? (col ? 'Expand' : 'Collapse') : 'Close'} ${nm}`);
+  x.setAttribute('aria-expanded', phone ? String(!col) : '');
+  if (!phone) x.removeAttribute('aria-expanded');
   el.classList.toggle('floating', !!m.float);
   el.classList.toggle('maxed', !!m.max && !m.float);
   if (m.float) Object.assign(el.style, {left: m.float.l + 'px', top: m.float.t + 'px', width: m.float.w + 'px', height: m.float.h + 'px'});
@@ -1946,7 +2004,7 @@ function placeMod(k) {
   mx.textContent = m.max ? '⤡' : '⤢'; mx.title = m.max ? 'Restore' : 'Maximize';
 }
 function refreshMod(k) {
-  if (!M || !board.mods[k].open) return;
+  if (!M || !board.mods[k].open || bodyEl(k).hidden) return;   // closed, or folded on a phone
   requestAnimationFrame(() => {
     if (k === 'chart') redraw();
     if (k === 'heat') drawHeatmap();
@@ -1960,18 +2018,20 @@ function refreshAll() { MODS.forEach(refreshMod); }
 function front(k) { board.z = board.z.filter(x => x !== k).concat(k); MODS.forEach(placeMod); }
 function setOpen(k, open) {
   const m = board.mods[k]; m.open = open;
-  if (!open) { m.max = false; m.float = null; }
+  if (!open) { m.max = false; m.float = null; } else m.col = false;
   if (open) front(k); else placeMod(k);
   saveBoard(); drawModList(); refreshMod(k);
 }
 function layoutBoard() { MODS.forEach(placeMod); drawModList(); }
 function drawModList() {
-  $('mod-list').innerHTML = MODS.map(k => `<label><input type="checkbox" data-mod-toggle="${k}"${board.mods[k].open ? ' checked' : ''}> ${MOD_NAMES[k][MUSIC() ? 1 : 0]}</label>`).join('');
+  const html = MODS.map(k => `<label><input type="checkbox" data-mod-toggle="${k}"${board.mods[k].open ? ' checked' : ''}> ${MOD_NAMES[k][MUSIC() ? 1 : 0]}</label>`).join('');
+  $('mod-list').innerHTML = html; $('m-mods').innerHTML = html;
 }
-$('mod-list').addEventListener('change', e => { const c = e.target.closest('[data-mod-toggle]'); if (c) setOpen(c.dataset.modToggle, c.checked); });
+['mod-list', 'm-mods'].forEach(id => $(id).addEventListener('change', e => { const c = e.target.closest('[data-mod-toggle]'); if (c) setOpen(c.dataset.modToggle, c.checked); }));
 document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
-  board = presetLayout(b.dataset.preset); saveBoard(); layoutBoard(); refreshAll();
+  board = presetLayout(b.dataset.preset); fixOrder(); saveBoard(); layoutBoard(); refreshAll();
 }));
+matchMedia('(max-width: 900px)').addEventListener('change', () => { MODS.forEach(placeMod); refreshAll(); });
 const menu = $('layout-menu');
 $('layout-open').addEventListener('click', e => { e.stopPropagation(); menu.hidden = !menu.hidden; $('layout-open').setAttribute('aria-expanded', String(!menu.hidden)); if (!menu.hidden) drawModList(); });
 document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('.menu-wrap')) { menu.hidden = true; $('layout-open').setAttribute('aria-expanded', 'false'); } });
@@ -1986,7 +2046,10 @@ document.addEventListener('keydown', e => {
 $('board').addEventListener('click', e => {
   const b = e.target.closest('.mod-btn'); if (!b) return;
   const k = b.closest('.mod').dataset.mod, m = board.mods[k], el = modEl(k);
-  if (b.dataset.act === 'close') { setOpen(k, false); return; }
+  if (b.dataset.act === 'close') {
+    if (narrow()) { m.col = !m.col; placeMod(k); saveBoard(); if (!m.col) refreshMod(k); return; }   // phones fold a box instead of closing it
+    setOpen(k, false); return;
+  }
   if (b.dataset.act === 'max') { m.max = !m.max; if (m.max) m.float = null; }
   if (b.dataset.act === 'pop') {
     if (m.float) m.float = null;
@@ -2001,8 +2064,9 @@ document.querySelectorAll('.mod').forEach(el => el.insertAdjacentHTML('beforeend
 $('board').addEventListener('pointerdown', e => {
   const el = e.target.closest('.mod'); if (!el || e.button !== 0) return;
   const k = el.dataset.mod, m = board.mods[k];
+  if (narrow()) { phoneDown(e, el, k); return; }
   if (board.z[board.z.length - 1] !== k) front(k);
-  if (narrow() || m.max) return;
+  if (m.max) return;
   const ed = e.target.closest('.mod-grip') ? 'rb' : e.target.closest('.mod-edge.r') ? 'r' : e.target.closest('.mod-edge.b') ? 'b' : '';
   const onHead = e.target.closest('.mod-head') && !e.target.closest('button, input, select, a');
   if (!ed && !onHead) return;
@@ -2013,6 +2077,35 @@ $('board').addEventListener('pointerdown', e => {
   el.classList.add(ed ? 'sizing' : 'dragging');
   el.setPointerCapture(e.pointerId);
 });
+// phones: the boxes stack, so dragging a title bar moves the box up or down the stack
+let lift = null;
+function phoneDown(e, el, k) {
+  if (!e.target.closest('.mod-head') || e.target.closest('button, input, select, a')) return;
+  lift = {k, el, sy: e.clientY, on: false};
+  el.setPointerCapture(e.pointerId);
+}
+function phoneMove(e) {
+  if (!lift) return;
+  if (!lift.on) { if (Math.abs(e.clientY - lift.sy) < 8) return; lift.on = true; lift.el.classList.add('lifting'); }
+  e.preventDefault();
+  const bd = $('board'), br = bd.getBoundingClientRect();
+  if (e.clientY < br.top + 48) bd.scrollTop -= 14; else if (e.clientY > br.bottom - 48) bd.scrollTop += 14;
+  const shown = board.order.filter(k => board.mods[k].open && k !== lift.k);
+  let at = shown.length;
+  for (let i = 0; i < shown.length; i++) { const r = modEl(shown[i]).getBoundingClientRect(); if (e.clientY < r.top + r.height / 2) { at = i; break; } }
+  const next = [...shown.slice(0, at), lift.k, ...shown.slice(at)];
+  const hid = board.order.filter(k => !board.mods[k].open);
+  const order = next.concat(hid);
+  if (order.join() !== board.order.join()) { board.order = order; MODS.forEach(k => { modEl(k).style.order = String(board.order.indexOf(k)); }); }
+}
+function phoneUp() {
+  if (!lift) return;
+  const was = lift.on; lift.el.classList.remove('lifting'); lift = null;
+  if (was) saveBoard();
+}
+$('board').addEventListener('pointermove', phoneMove);
+$('board').addEventListener('pointerup', phoneUp);
+$('board').addEventListener('pointercancel', phoneUp);
 function moveAct(e) {
   if (!act) return;
   const m = board.mods[act.k], s0 = act.start, dx = e.clientX - act.sx, dy = e.clientY - act.sy;

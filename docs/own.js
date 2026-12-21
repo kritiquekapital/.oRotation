@@ -145,7 +145,13 @@ async function randomListener() {
     phaseArtists.length ? `had ${/^(R&B|[aeio])/i.test(phaseG) ? 'an' : 'a'} ${lowerGenre(phaseG)} phase in ${season} ${year}` : '',
     seasonal ? `${seasonal.name} every ${MONTHS[dayDate(peak).getUTCMonth()]}` : ''].filter(Boolean);
   const profile = parts.join(' · ');
-  return {market, files, profile, label: `random listener: ${profile}`};
+  const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+  const traits = [
+    {icon: '♥', label: 'At heart', text: cap(home.map(lowerGenre).join(' and '))},
+    {icon: '★', label: stans.length > 1 ? 'Secret stan of' : 'Secret stan', text: stans.map(a => a.name).join(' and ')},
+    phaseArtists.length ? {icon: '↯', label: `Phase, ${season} ${year}`, text: cap(lowerGenre(phaseG))} : null,
+    seasonal ? {icon: '◷', label: `Every ${MONTHS[dayDate(peak).getUTCMonth()]}`, text: seasonal.name} : null].filter(Boolean);
+  return {market, files, profile, traits, label: `random listener: ${profile}`};
 }
 async function sampleArtists() {
   const s = await readSample();
@@ -224,18 +230,25 @@ const drop = $('drop');
 drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
 
 // ---------- "Random listener" buttons: a new made-up listener over the sample's artists, each press ----------
-async function loadDemo() {
+async function loadDemo(btn) {
+  const was = btn && btn.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Dealing…'; }
   try {
     status('Making up a new listener…');
     await new Promise(r => setTimeout(r, 30));
-    const {market, files, label, profile} = await randomListener();
-    window.Ticker.load(market, files, label);
+    const {market, files, label, profile, traits} = await randomListener();
+    window.Ticker.load(market, files, label, {traits});
     $('own-reset').hidden = window.Ticker.siteMarket === false;   // nothing else to go back to
     status(`Your listener: ${profile}. Press again to meet someone else.`);
     setTimeout(() => { const d = $('own-dlg'); if (d && d.open) d.close(); }, 2600);
   } catch (e) { status(`Couldn't load the sample: ${e.message}`); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = was; } }
 }
-document.addEventListener('click', e => { if (e.target.closest('[data-demo]')) { const d = $('own-dlg'); if (d && !d.open && d.showModal) d.showModal(); loadDemo(); } });
+document.addEventListener('click', e => {
+  const quick = e.target.closest('[data-demo-quick]');   // the listener card's own button: deal again without the dialog
+  if (quick) { loadDemo(quick); return; }
+  if (e.target.closest('[data-demo]')) { const d = $('own-dlg'); if (d && !d.open && d.showModal) d.showModal(); loadDemo(); }
+});
 
 // ---------- Last.fm ----------
 const API = 'https://ws.audioscrobbler.com/2.0/';

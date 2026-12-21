@@ -74,6 +74,12 @@
   <div class="resizer" id="left-resize" role="separator" aria-orientation="vertical" aria-label="Resize the watchlist" tabindex="0"></div>
 
   <section id="board" aria-label="Workspace">
+    <aside class="who" id="who" aria-label="Who this listener is" hidden>
+      <div class="who-head"><span class="who-kick">Random listener</span>
+        <button class="ghost who-new" data-demo-quick>New listener</button>
+        <button class="icon who-x" id="who-x" aria-label="Hide the listener card">✕</button></div>
+      <ul class="who-traits" id="who-traits"></ul>
+    </aside>
     <article class="mod" id="mod-chart" data-mod="chart" aria-label="Chart">
       <header class="mod-head"><h2 class="mod-title">Chart</h2>
         <span class="mod-tools"><button class="mod-btn" data-act="pop" title="Pop out" aria-label="Pop out Chart">⧉</button><button class="mod-btn" data-act="max" title="Maximize" aria-label="Maximize Chart">⤢</button><button class="mod-btn" data-act="close" title="Close" aria-label="Close Chart">✕</button></span>
@@ -94,7 +100,7 @@
       </div>
       <button id="cmp" class="ghost" hidden aria-pressed="false"></button>
       <span class="replay-group"><button id="replay" class="ghost" aria-pressed="false" title="Play the range you have selected, day by day">▶ Replay</button><button id="speed" class="ghost" title="Replay speed">1×</button></span>
-      <button id="split" class="ghost" aria-pressed="false" title="Duplicate the chart and show two side by side">◫ Split</button>
+      <button id="split" class="ghost" title="Add a chart next to the ones showing (up to four)">◫ Add chart</button>
       <span class="ov-wrap"><button id="ov-add" class="ghost" aria-expanded="false" aria-controls="ov-pop" title="Add more tickers to this chart">+ Overlay</button>
         <div class="ov-pop" id="ov-pop" hidden>
           <label><span class="sr">Add a ticker to this chart</span><input id="ov-q" type="search" list="ticker-list" placeholder="Add a ticker, artist or genre" autocomplete="off"></label>
@@ -107,6 +113,7 @@
     </div>
     <div class="chart-box" id="chart-box">
       <div class="pane" data-pane="0">
+        <button class="pane-x" title="Close this chart" aria-label="Close chart 1">✕</button>
         <canvas id="chart" aria-label="Price chart. Drag across it to zoom into a period."></canvas>
         <canvas class="fx" aria-hidden="true"></canvas>
         <div class="legend-line" id="tip"></div>
@@ -117,7 +124,21 @@
         <canvas class="fx" aria-hidden="true"></canvas>
         <div class="legend-line" id="tip2"></div>
         <div class="chips" id="chips-1"></div>
-        <button class="pane-x" title="Close this chart" aria-label="Close the second chart">✕</button>
+        <button class="pane-x" title="Close this chart" aria-label="Close chart 2">✕</button>
+      </div>
+      <div class="pane" data-pane="2" hidden>
+        <canvas id="chart3" aria-label="Third price chart. Drag across it to zoom into a period."></canvas>
+        <canvas class="fx" aria-hidden="true"></canvas>
+        <div class="legend-line" id="tip3"></div>
+        <div class="chips" id="chips-2"></div>
+        <button class="pane-x" title="Close this chart" aria-label="Close chart 3">✕</button>
+      </div>
+      <div class="pane" data-pane="3" hidden>
+        <canvas id="chart4" aria-label="Fourth price chart. Drag across it to zoom into a period."></canvas>
+        <canvas class="fx" aria-hidden="true"></canvas>
+        <div class="legend-line" id="tip4"></div>
+        <div class="chips" id="chips-3"></div>
+        <button class="pane-x" title="Close this chart" aria-label="Close chart 4">✕</button>
       </div>
     </div>
     <canvas id="brush" aria-label="Range slider over the full history"></canvas>
@@ -235,7 +256,7 @@
   <div class="dlg-head"><h2>.oRotation</h2><button class="icon" id="menu-close" aria-label="Close the menu">✕</button></div>
   <h3>View</h3>
   <label class="switch"><input type="checkbox" id="m-wl"><span>Watchlist</span></label>
-  <label class="switch"><input type="checkbox" id="m-split"><span>Two charts side by side</span></label>
+  <label class="mi-row"><span>Charts</span><select id="m-charts"><option value="1">One</option><option value="2">Two</option><option value="3">Three</option><option value="4">Four</option></select></label>
   <button class="mi" id="m-ov">+ Add an overlay to the chart</button>
   <h3>Mode</h3>
   <label class="mi-row" id="m-skin-row"><span>Theme</span>
@@ -245,6 +266,7 @@
     <div class="mode seasons-pick" role="group" aria-label="Season colors"><button data-season-pick="winter">Winter</button><button data-season-pick="spring">Spring</button><button data-season-pick="summer">Summer</button><button data-season-pick="autumn">Autumn</button></div>
   </div>
   <h3>Layout</h3>
+  <div class="m-mods" id="m-mods" aria-label="Boxes to show"></div>
   <div class="presets"><button data-preset="trading">Trading</button><button data-preset="chart">Chart focus</button><button data-preset="research">Research</button><button data-preset="all">Everything</button></div>
   <h3>More</h3>
   <button class="mi" id="m-recap">Year in review</button>

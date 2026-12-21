@@ -82,6 +82,9 @@ button.link:hover{text-decoration:underline}
 .hint{font-size:12px;color:var(--mute);margin-left:auto}
 .chart-box{position:relative;min-height:0;display:grid;grid-template-columns:minmax(0,1fr)}
 .chart-box.split{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;padding:0 6px}
+.chart-box[data-n="3"],.chart-box[data-n="4"]{grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
+.chart-box[data-n="3"] .pane[data-pane="2"]{grid-column:1 / -1}
+.chart-box:not(.split) .pane-x{display:none}
 .pane{position:relative;min-height:0;min-width:0;overflow:hidden}
 .pane[hidden]{display:none}
 .pane canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:pan-y}
@@ -109,7 +112,7 @@ button.link:hover{text-decoration:underline}
 .ov-pop .meta{margin-top:6px}
 .ov-pop .meta:empty{display:none}
 #ov-add[aria-expanded=true]{background:var(--panel2);color:var(--ink)}
-@media (max-width:600px){.chart-box.split{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr 1fr}}
+@media (max-width:600px){.chart-box.split{grid-template-columns:minmax(0,1fr);grid-template-rows:none;grid-auto-rows:minmax(0,1fr)}.chart-box[data-n="3"] .pane[data-pane="2"]{grid-column:auto}}
 .legend-line b{color:var(--ink);font-weight:600}
 #brush{width:calc(100% - 28px);height:44px;margin:4px 14px;cursor:grab;touch-action:none;border-radius:6px}
 
@@ -133,8 +136,17 @@ button.link:hover{text-decoration:underline}
 #net circle.sel{stroke:var(--ink);stroke-width:3}
 #net text{font-size:11px;fill:var(--ink);pointer-events:none}
 #net line{stroke:var(--mute);stroke-opacity:.3}
-.legend{margin:0;padding:4px 14px 8px;font-size:12px;color:var(--mute)}
-.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 5px 0 12px;vertical-align:middle}
+#pane-net{position:relative}
+.legend{position:absolute;left:8px;right:8px;bottom:6px;margin:0;display:flex;gap:4px;overflow-x:auto;white-space:nowrap;font-size:11px;color:var(--mute);scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(90deg,#000 90%,transparent);mask-image:linear-gradient(90deg,#000 90%,transparent)}
+.legend::-webkit-scrollbar{display:none}
+.legend .lg{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--bg) 70%,transparent);border:1px solid var(--line);cursor:default;flex:none}
+.legend .lg small{opacity:.65}
+.legend .lg.hl,.legend .lg:hover{color:var(--ink);border-color:var(--mute)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%}
+#net.focus g[data-g]{opacity:.15;transition:opacity .15s}
+#net.focus g[data-g].hl{opacity:1}
+#net.focus line{stroke-opacity:.08}
 
 /* right panel */
 .rpane{overflow-y:auto;flex:1;padding:4px 14px 16px}
@@ -723,3 +735,52 @@ dialog.wide{width:min(900px,calc(100vw - 24px))}
 [data-skin=gold][data-mode=music] .disc{background:radial-gradient(circle,transparent 0 28%,#e8c46a 29% 31%,transparent 32%),repeating-radial-gradient(circle,#c9a04a 0 1.5px,#e9cf8a 2px 2.6px);box-shadow:0 0 0 1px #6e5420,0 4px 16px rgba(232,196,106,.25)}
 [data-skin=gold][data-mode=music] ::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#f1d488,#8a6a2a);background-clip:padding-box}
 
+
+/* the watchlist's folded group of tickers at zero right now */
+.wl .quiet-sec{padding:0}
+.wl .quiet-tog{width:100%;text-align:left;font:inherit;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);background:none;border:0;border-top:1px solid var(--line);padding:8px 10px;cursor:pointer}
+.wl .quiet-tog:hover{color:var(--ink)}
+
+/* ---------- phones: a top bar that fits, folding boxes, a stack you can reorder ---------- */
+@media (max-width:900px){
+  .top{gap:8px;padding:6px 8px}
+  .top #skin-pick,.top #own-open,.top .menu-wrap,.top #season-btn,.top #recap-open{display:none!important}
+  .top .search{flex:1 1 auto;min-width:0}
+  .top .search input{width:100%;min-width:0}
+  .top h1{font-size:16px}
+  #left-toggle{flex:none}
+  .mod.collapsed{height:auto!important}
+  .mod.collapsed .mod-body,.mod.collapsed .mod-grip{display:none}
+  .mod.collapsed .mod-head{border-bottom:0}
+  #mod-chart.collapsed{height:auto!important}
+  .mod-head{cursor:grab;touch-action:none}
+  .mod-title::before{content:'⋮⋮';margin-right:6px;letter-spacing:-.2em;opacity:.45}
+  .mod.lifting{box-shadow:0 10px 30px rgba(0,0,0,.45);outline:2px solid var(--accent);z-index:5!important;opacity:.96}
+  .mod.lifting .mod-head{cursor:grabbing}
+  .mod-btn[data-act=close]{font-size:14px}
+  /* the sample window: "Just want to look around?" comes first */
+  #own-dlg[open]{display:flex;flex-direction:column}
+  #own-dlg .dlg-head{order:-2}
+  #own-dlg .demo-line{order:-1;margin:0 0 10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+  #own-dlg .demo-line .meta{flex-basis:100%}
+}
+
+/* the side menu's list of boxes */
+.m-mods{display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;margin:2px 0 8px}
+.m-mods label{display:flex;align-items:center;gap:6px;font-size:13px;min-height:30px}
+
+/* the random listener's profile card */
+.who{position:absolute;left:12px;bottom:12px;z-index:70;width:min(440px,calc(100% - 24px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.4);padding:10px 12px 12px}
+.who[hidden]{display:none}
+.who-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.who-kick{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-right:auto}
+.who-new{font-size:12px;min-height:28px;padding:0 10px}
+.who-x{width:28px;height:28px;font-size:13px}
+.who-traits{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.who-traits li{display:flex;gap:8px;align-items:flex-start;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-width:0}
+.who-traits i{font-style:normal;color:var(--accent);font-size:15px;line-height:1.2;flex:none}
+.who-traits span{display:flex;flex-direction:column;font-size:13px;font-weight:600;line-height:1.25;min-width:0;overflow-wrap:anywhere}
+.who-traits small{font-size:10.5px;font-weight:500;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;margin-bottom:1px}
+@media (max-width:900px){
+  .who{position:relative;left:auto;bottom:auto;width:auto;order:-1;flex:none;box-shadow:none}
+}
