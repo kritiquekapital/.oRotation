@@ -140,7 +140,8 @@ function start(data, files, label) {
   $('hm').innerHTML = '';
   if (!$('pane-heat').hidden) requestAnimationFrame(() => drawHeatmap());
   const fromHash = M.byTicker[location.hash.slice(1).toUpperCase()];
-  openTicker((fromHash || M.indexes[0]).ticker);
+  stopReplay(false);
+  restoreCharts((fromHash || M.indexes[0]).ticker, fromHash && fromHash.ticker);
 }
 window.Ticker = {load: (market, files, label) => { document.documentElement.classList.remove('no-market'); start(market, files, label); }, reload: () => loadSiteMarket()};
 loadSiteMarket();
@@ -150,14 +151,11 @@ async function openTicker(ticker) {
   const a = M.byTicker[ticker];
   if (!a) return;
   stopReplay(false);
-  let series = a.series, fiery = [], releases = [];
-  if (a.kind === 'artist') {
-    if (!cache[ticker]) cache[ticker] = await fetch(`data/artists/${encodeURIComponent(ticker)}.json`).then(r => r.json());
-    ({series, fiery_days: fiery, releases = []} = cache[ticker]);
-  }
-  const bench = a.kind === 'artist' ? M.byTicker[a.index] : null;
-  cur = {meta: a, series, fiery: new Set(fiery), releases: Object.fromEntries(releases.map(x => [x.day, x])),
-         bench, benchAt: bench ? Object.fromEntries(bench.series.map(r => [r[0], r[1]])) : {}};
+  const p = P();
+  cur = await loadTicker(ticker);
+  p.data = cur; p.hint = false;
+  p.overlays = p.overlays.filter(o => o.meta.ticker !== ticker);
+  const {series, bench} = cur;
   try { history.replaceState(null, '', '#' + ticker.toLowerCase()); } catch (e) {}
   const L = a.latest, isIdx = a.kind === 'index';
   const weight = a.index_weight == null ? '' : ' · ' + (a.index_weight * 100).toFixed(0) + '%';
@@ -212,6 +210,7 @@ async function openTicker(ticker) {
   drawNowPlaying();
   if (!$('pane-world').hidden) drawWorld();
   markHeatmap();
+  drawChips(); markPanes(); saveCharts();
   redraw();
 }
 
@@ -335,29 +334,26 @@ function musicNews(n) {
 
 // ---------- view window (zoom) ----------
 function setRange(days, draw = true) {
+  const replaying = typeof rp !== 'undefined' && !!rp;   // picking a range mid-replay replays that range instead
+  if (replaying) stopReplay(false);
   view = days ? {d0: addDays(M.as_of, -days + 1), d1: M.as_of} : null;
   document.querySelectorAll('.ranges button[data-d]').forEach(b => b.classList.toggle('on', +b.dataset.d === days));
   if (draw) redraw();
+  if (replaying) startReplay();
 }
 function setView(d0, d1) {
+  if (rp) stopReplay(false);
   view = {d0, d1};
   document.querySelectorAll('.ranges button[data-d]').forEach(b => b.classList.remove('on'));
   redraw();
 }
-function windowIdx() {
-  const S = cur.series, n = S.length;
-  if (!view) return [0, n - 1];
-  let i0 = S.findIndex(r => r[0] >= view.d0); if (i0 < 0) i0 = n - 2;
-  let i1 = n - 1; while (i1 > 0 && S[i1][0] > view.d1) i1--;
-  if (i1 - i0 < 1) { i0 = Math.max(0, Math.min(i0, n - 2)); i1 = i0 + 1; }
-  return [i0, i1];
-}
+const windowIdx = () => windowOf(cur.series);   // the selected chart's window (shared dates)
 let frame = 0, hoverAt = null;
 function redraw(hover) {
   if (!cur) return;
   hoverAt = hover;
   cancelAnimationFrame(frame);
-  frame = requestAnimationFrame(() => { drawChart(hoverAt); drawBrush(); drawPeriod(); });
+  frame = requestAnimationFrame(() => { if (!rp) shownPanes().forEach(p => drawChart(p, hoverAt)); drawBrush(); drawPeriod(); });
 }
 
 function drawPeriod() {
@@ -383,48 +379,269 @@ function drawPeriod() {
   $('period').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('');
 }
 
-// ---------- main chart ----------
+// ---------- main chart: one chart, or two side by side, each with overlays ----------
+// Both charts share the time range. The watchlist and search load into the selected chart (outlined when split).
+const OV_COLORS = ['#ffb020', '#36c5f0', '#e86bff', '#7bd389', '#ff6b81', '#c7a4ff', '#f7e26b', '#5ee0c8'];
+const panes = [0, 1].map(k => ({k, el: document.querySelector(`.pane[data-pane="${k}"]`), cv: $(k ? 'chart2' : 'chart'), tip: $(k ? 'tip2' : 'tip'),
+  chips: $('chips-' + k), data: null, overlays: [], fx: [], events: [], runs: [], fired: new Set(), hint: false}));
+let active = 0, split = false;
+const P = () => panes[active];
+const shownPanes = () => split ? panes : [panes[0]];
+const saveCharts = () => store.set('charts', {split, t: panes.map(p => p.data ? p.data.meta.ticker : null), ov: panes.map(p => p.overlays.map(o => o.meta.ticker))});
+
+async function loadTicker(ticker) {
+  const a = M.byTicker[ticker];
+  if (!a) return null;
+  let series = a.series, fiery = [], releases = [];
+  if (a.kind === 'artist') {
+    if (!cache[ticker]) cache[ticker] = await fetch(`data/artists/${encodeURIComponent(ticker)}.json`).then(r => r.json());
+    ({series, fiery_days: fiery, releases} = cache[ticker]);
+  }
+  const bench = a.kind === 'artist' ? M.byTicker[a.index] : null;
+  return {meta: a, series, fiery: new Set(fiery || []), releases: Object.fromEntries((releases || []).map(x => [x.day, x])),
+          at: Object.fromEntries(series.map((r, i) => [r[0], i])), ms: series.map(r => Date.parse(r[0] + 'T12:00:00Z')),
+          bench, benchAt: bench ? Object.fromEntries(bench.series.map(r => [r[0], r[1]])) : {}};
+}
+// the line color for a ticker in the current mode and theme
+function lineColorOf(d, up) {
+  if (!MUSIC()) return cssColor(up ? '--up' : '--down');
+  if (skin === 'print') return cssColor('--ink');
+  if (skin === 'radio' || skin === 'seasons') return cssColor('--accent');
+  const a = d.meta, gIdx = a.kind === 'index' ? a : M.byTicker[a.index];
+  const col = (a.kind !== 'index' && a.color) || (gIdx && gIdx.ticker !== 'MKT' && idxColor[gIdx.ticker]);
+  return col ? (probe.style.color = col, getComputedStyle(probe).color) : cssColor('--accent');
+}
+
+function markPanes() {
+  $('chart-box').classList.toggle('split', split);
+  panes[1].el.hidden = !split;
+  panes.forEach(p => p.el.classList.toggle('on', split && p.k === active));
+  $('split').setAttribute('aria-pressed', String(split));
+  $('split').textContent = split ? '◫ One chart' : '◫ Split';
+  $('m-split').checked = split;
+}
+function selectPane(k) {
+  if (k === active || !panes[k].data) return;
+  active = k; cur = P().data; markPanes();
+  openTicker(cur.meta.ticker);
+}
+function setSplit(on) {
+  stopReplay(false);
+  split = on;
+  if (on) {   // duplicate the open chart into the right half and select it, so the next pick lands there
+    panes[1].data = panes[active].data;
+    panes[1].overlays = panes[active].overlays.map(o => ({...o}));
+    panes[1].hint = true; active = 1;
+  } else { active = 0; panes[1].overlays = []; panes[1].hint = false; }
+  cur = P().data; markPanes(); saveCharts();
+  if (cur) openTicker(cur.meta.ticker);
+}
+function drawChips() {
+  panes.forEach(p => {
+    p.chips.innerHTML = p.overlays.map(o => `<span class="ovc" style="--c:${o.color}"><i></i>${esc(nameOf(o.meta))}<button data-ov-x="${esc(o.meta.ticker)}" data-pane="${p.k}" aria-label="Remove ${esc(nameOf(o.meta))} from the chart">✕</button></span>`).join('');
+  });
+}
+async function addOverlay(ticker, k = active) {
+  const p = panes[k];
+  if (!p.data || !M.byTicker[ticker] || ticker === p.data.meta.ticker || p.overlays.some(o => o.meta.ticker === ticker) || p.overlays.length >= 6) return false;
+  const d = await loadTicker(ticker);
+  if (!d) return false;
+  const used = new Set(p.overlays.map(o => o.color));
+  p.overlays.push({meta: d.meta, data: d, color: OV_COLORS.find(c => !used.has(c)) || OV_COLORS[p.overlays.length % OV_COLORS.length]});
+  drawChips(); saveCharts(); redraw();
+  return true;
+}
+function removeOverlay(ticker, k) {
+  panes[k].overlays = panes[k].overlays.filter(o => o.meta.ticker !== ticker);
+  drawChips(); saveCharts(); redraw();
+}
+// after a new market loads: put back the charts you had (split, both tickers, overlays) where they still exist
+async function restoreCharts(first, fromHash) {
+  const saved = store.get('charts') || {};
+  const ok = t => t && M.byTicker[t];
+  if (ok((saved.t || [])[0]) && (!fromHash || saved.t.includes(fromHash))) first = saved.t[0];
+  panes.forEach(p => { p.data = null; p.overlays = []; p.fx = []; p.hint = false; });
+  split = !!saved.split && !!ok((saved.t || [])[1]);
+  active = 0; markPanes();
+  await openTicker(first);
+  if (split) {
+    active = 1; markPanes();
+    await openTicker(saved.t[1]);
+    for (const t of (saved.ov || [])[1] || []) if (ok(t)) await addOverlay(t, 1);
+    active = 0; cur = panes[0].data; markPanes();
+    await openTicker(first);
+  }
+  for (const t of (saved.ov || [])[0] || []) if (ok(t)) await addOverlay(t, 0);
+}
+
 let drag = null;
-function geom() {
-  const cv = $('chart'), box = cv.getBoundingClientRect();
-  const W = box.width, H = box.height, top = 28, volH = Math.max(30, H * 0.16), dateH = 20;
+function geom(p) {
+  const cv = p.cv, box = cv.getBoundingClientRect();
+  const W = box.width, H = box.height, top = p.overlays.length ? 50 : 28, volH = Math.max(30, H * 0.16), dateH = 20;
   return {cv, box, W, H, top, volH, dateH, plotH: H - top - volH - dateH - 6, plotW: W - AXIS};
 }
-function drawChart(hoverIndex) {
-  const G = geom(), {cv, W, H, top, volH, dateH, plotH, plotW} = G, dpr = devicePixelRatio || 1;
+function windowOf(S) {
+  const n = S.length;
+  if (!view) return [0, n - 1];
+  let i0 = S.findIndex(r => r[0] >= view.d0); if (i0 < 0) i0 = n - 2;
+  let i1 = n - 1; while (i1 > 0 && S[i1][0] > view.d1) i1--;
+  if (i1 - i0 < 1) { i0 = Math.max(0, Math.min(i0, n - 2)); i1 = i0 + 1; }
+  return [i0, i1];
+}
+
+// ---------- each theme's own look for the price line and its fill ----------
+const SEASON_COL = {winter: '#8fd6ff', spring: '#8edfc0', summer: '#efc488', autumn: '#ffb89d'};
+const SEASON_OF = m => ['winter', 'winter', 'spring', 'spring', 'spring', 'summer', 'summer', 'summer', 'autumn', 'autumn', 'autumn', 'winter'][m];
+const tiles = {};
+function tile(key, w, h, paint) {   // a small picture repeated as a fill pattern, made once
+  if (!tiles[key]) { const c = document.createElement('canvas'); c.width = w; c.height = h; paint(c.getContext('2d'), w, h); tiles[key] = c; }
+  return tiles[key];
+}
+function paintPrice(g, pts, X) {
+  if (!pts.length) return;
+  const {top, base, color} = X, last = pts[pts.length - 1];
+  const trace = () => { g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); };
+  const area = () => { trace(); g.lineTo(last[0], base); g.lineTo(pts[0][0], base); g.closePath(); };
+  const fade = (col, a) => { const gr = g.createLinearGradient(0, top, 0, base); gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.globalAlpha = a; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1; };
+  const patternFill = (canvas, a) => { g.save(); area(); g.clip(); g.globalAlpha = a; g.fillStyle = g.createPattern(canvas, 'repeat'); g.fillRect(0, top, X.plotW, base - top); g.restore(); };
+  const stroke = (col, w, a = 1, blur = 0, dx = 0, dy = 0) => {
+    g.save(); g.translate(dx, dy); g.strokeStyle = col; g.lineWidth = w; g.globalAlpha = a;
+    if (blur) { g.shadowColor = col; g.shadowBlur = blur; }
+    trace(); g.stroke(); g.restore();
+  };
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  const look = X.music ? skin : 'trader';
+  if (look === 'vinyl') {   // record grooves under a raised, lit line
+    fade(color, 0.26);
+    patternFill(tile('grooves', 4, 4, (t) => { t.fillStyle = 'rgba(0,0,0,.4)'; t.fillRect(0, 0, 4, 1); t.fillStyle = 'rgba(255,232,190,.22)'; t.fillRect(0, 2, 4, 1); }), 0.9);
+    stroke('rgba(0,0,0,.55)', 5, 1, 0, 0, 1.6);
+    stroke(color, 3);
+    stroke('rgba(255,246,214,.7)', 1, 1, 0, 0, -0.9);
+  } else if (look === 'club') {   // neon tube with a split-color echo, over laser scanlines
+    const gr = g.createLinearGradient(0, top, 0, base);
+    gr.addColorStop(0, color); gr.addColorStop(0.55, cssColor('--up')); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = 0.22; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1;
+    patternFill(tile('scan:' + color, 6, 6, (t) => { t.fillStyle = color; t.fillRect(0, 0, 6, 1); }), 0.35);
+    stroke(cssColor('--up'), 2, 0.55, 0, -1.6, 0);
+    stroke(cssColor('--accent'), 2, 0.55, 0, 1.6, 0);
+    stroke(color, 3.2, 1, 22);
+    stroke('rgba(255,255,255,.9)', 1.1);
+  } else if (look === 'booth') {   // a track waveform, blue at the bottom and orange at the peaks, with a playhead
+    const wave = g.createLinearGradient(0, top, 0, base);
+    wave.addColorStop(0, '#ff8a1f'); wave.addColorStop(0.45, '#ffb15c'); wave.addColorStop(0.55, '#5aa7ff'); wave.addColorStop(1, '#1f5fd6');
+    const ww = Math.max(1, X.step * 0.62);
+    g.fillStyle = wave; g.globalAlpha = 0.85;
+    pts.forEach(([x, y]) => g.fillRect(x - ww / 2, y, ww, base - y));
+    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,.75)';
+    pts.forEach(([x, y]) => g.fillRect(x - ww / 2, y - 1, ww, 1));
+    stroke(color, 1.5, 0.9, 6);
+    g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(last[0], top); g.lineTo(last[0], base); g.stroke();
+  } else if (look === 'darkroom') {   // film grain under a safelight glow
+    fade(color, 0.3);
+    patternFill(tile('grain', 96, 96, (t) => {
+      let z = 2026; const rnd = () => { z = (z + 0x6D2B79F5) | 0; let q = Math.imul(z ^ (z >>> 15), 1 | z); q = (q + Math.imul(q ^ (q >>> 7), 61 | q)) ^ q; return ((q ^ (q >>> 14)) >>> 0) / 4294967296; };
+      for (let i = 0; i < 900; i++) { const a = 0.12 + rnd() * 0.4; t.fillStyle = `rgba(255,${130 + Math.floor(rnd() * 90)},${100 + Math.floor(rnd() * 60)},${a.toFixed(2)})`; t.fillRect(Math.floor(rnd() * 96), Math.floor(rnd() * 96), rnd() < 0.3 ? 2 : 1, 1); }
+    }), 0.75);
+    stroke(color, 2.6, 1, 14);
+  } else if (look === 'print') {   // newspaper engraving: hatched fill and an ink line that bleeds a little
+    patternFill(tile('hatch:' + color, 7, 7, (t) => { t.strokeStyle = color; t.lineWidth = 1; t.beginPath(); t.moveTo(-1, 8); t.lineTo(8, -1); t.stroke(); }), 0.42);
+    stroke(color, 1.2, 0.35, 0, 0.7, 0.5);
+    stroke(color, 2.2);
+  } else if (look === 'cassette') {   // a 70s label in stripes, and the line drawn as tape
+    patternFill(tile('bands', 2, 28, (t) => { ['#ff6a2b', '#ffc93c', '#ff8e3c', '#e0442f'].forEach((c, i) => { t.fillStyle = c; t.fillRect(0, i * 7, 2, 5); }); }), 0.2);
+    fade(color, 0.18);
+    stroke('rgba(30,18,10,.9)', 7);
+    stroke(color, 3.2);
+    stroke('rgba(255,255,255,.4)', 1, 1, 0, 0, -0.8);
+  } else if (look === 'radio') {   // LED meter columns, warm at the top, under a phosphor trace
+    const every = Math.max(1, Math.ceil(pts.length / 220)), cw = Math.max(1.5, X.step * every * 0.6), seg = 3, gap = 2;
+    const hot = cssColor('--hot'), h = base - top;
+    for (let i = 0; i < pts.length; i += every) {
+      const [x, y] = pts[i];
+      for (let yy = base - seg; yy >= y; yy -= seg + gap) {
+        const r = (base - yy) / h;
+        g.fillStyle = r > 0.85 ? '#ff3b2f' : r > 0.6 ? hot : color; g.globalAlpha = r > 0.6 ? 0.5 : 0.32;
+        g.fillRect(x - cw / 2, yy, cw, seg);
+      }
+    }
+    g.globalAlpha = 1;
+    stroke(color, 2, 1, 14);
+  } else if (look === 'seasons') {   // the line and fill change color with the season of each day
+    const gr = g.createLinearGradient(pts[0][0], 0, Math.max(last[0], pts[0][0] + 1), 0), span = Math.max(1, last[0] - pts[0][0]);
+    let prev = null, runStart = pts[0][0];
+    const stopAt = (x, s) => gr.addColorStop(Math.max(0, Math.min(1, (x - pts[0][0]) / span)), SEASON_COL[s]);
+    X.days.forEach((d, i) => {
+      if (i >= pts.length) return;
+      const s = SEASON_OF(+d.slice(5, 7) - 1);
+      if (s !== prev) { if (prev) { stopAt((runStart + pts[i][0]) / 2, prev); } prev = s; runStart = pts[i][0]; }
+    });
+    stopAt((runStart + last[0]) / 2, prev);
+    stopAt(pts[0][0], SEASON_OF(+X.days[0].slice(5, 7) - 1)); stopAt(last[0], prev);
+    g.globalAlpha = 0.24; g.fillStyle = gr; area(); g.fill(); g.globalAlpha = 1;
+    const fadeOut = g.createLinearGradient(0, top, 0, base); fadeOut.addColorStop(0, 'rgba(0,0,0,0)'); fadeOut.addColorStop(1, X.bg);
+    g.fillStyle = fadeOut; g.globalAlpha = 0.7; area(); g.fill(); g.globalAlpha = 1;
+    stroke(gr, 2.6, 1, 8);
+  } else {   // Trader: a clean terminal line, a soft fill and a dotted last-price line
+    fade(color, 0.2);
+    stroke(color, 2);
+    g.save(); g.strokeStyle = color; g.globalAlpha = 0.55; g.setLineDash([2, 3]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(X.plotW, last[1]); g.stroke(); g.restore();
+  }
+  // the head of the line: a dot with a soft ring
+  g.fillStyle = color; g.beginPath(); g.arc(last[0], last[1], 3.2, 0, 7); g.fill();
+  g.globalAlpha = 0.22; g.beginPath(); g.arc(last[0], last[1], 7.5, 0, 7); g.fill(); g.globalAlpha = 1;
+}
+
+function drawChart(p, hoverDay) {
+  const d = p.data;
+  if (!d) return;
+  const G = geom(p), {cv, W, H, top, volH, dateH, plotH, plotW} = G, dpr = devicePixelRatio || 1;
   if (W < 50 || H < 80) return;
   cv.width = W * dpr; cv.height = H * dpr;
   const g = cv.getContext('2d');
   g.scale(dpr, dpr);
-  const [i0, i1] = windowIdx(), S = cur.series.slice(i0, i1 + 1), n = S.length;
-  const isIdx = cur.meta.kind === 'index';
-  let maxP = Math.max(...S.map(r => Math.max(r[1] || 0, r[3] || 0)), 0.1);
-  let minP = isIdx ? Math.min(...S.map(r => r[1])) : 0;
+  const [i0, i1] = windowOf(d.series), S = d.series.slice(i0, i1 + 1), n = S.length;
+  const isIdx = d.meta.kind === 'index';
+  // overlays, lined up by date; another kind (artist vs index) is rebased to this chart's line
+  const ovs = p.overlays.map(o => {
+    const vals = S.map(r => { const j = o.data.at[r[0]]; return j == null ? null : o.data.series[j][1]; });
+    let f = 1;
+    if ((o.meta.kind === 'index') !== isIdx) { const k = S.findIndex((r, i) => r[1] > 0 && vals[i] > 0); f = k < 0 ? 1 : S[k][1] / vals[k]; }
+    return {...o, vals: vals.map(v => v == null ? null : v * f), rebased: f !== 1};
+  });
+  const allP = S.map(r => Math.max(r[1] || 0, r[3] || 0)).concat(...ovs.map(o => o.vals.filter(v => v != null)));
+  let maxP = Math.max(...allP, 0.1);
+  let minP = isIdx ? Math.min(...S.map(r => r[1]), ...ovs.flatMap(o => o.vals.filter(v => v != null))) : 0;
   const pad = (maxP - minP) * 0.08; maxP += pad; if (isIdx) minP = Math.max(0, minP - pad);
   const maxV = Math.max(...S.map(r => r[2]), 1);
-  const step = plotW / n, x = i => (i + 0.5) * step, y = p => top + plotH - ((p - minP) / (maxP - minP || 1)) * plotH;
-  const up = S[n - 1][1] >= S[0][1], music = MUSIC(), glow = music && (skin === 'club' || skin === 'radio');
-  const lineVar = !music ? (up ? '--up' : '--down') : skin === 'print' ? '--ink' : skin === 'radio' || skin === 'seasons' ? '--accent' : '--gc';
-  const c = {line: cssColor(lineVar), hot: cssColor('--hot'), up: cssColor('--up'), down: cssColor('--down'), vwap: cssColor('--vwap'),
+  const step = plotW / n, x = i => (i + 0.5) * step, y = v => top + plotH - ((v - minP) / (maxP - minP || 1)) * plotH;
+  // replay: draw only up to the replay's day, sliding smoothly into the next one
+  const cut = rp ? rp.t : Infinity, ms = d.ms.slice(i0, i1 + 1);
+  let k = n; if (cut < Infinity) { k = 0; while (k < n && ms[k] <= cut) k++; }
+  const frac = k > 0 && k < n ? Math.max(0, Math.min(1, (cut - ms[k - 1]) / 864e5)) : 0;
+  const head = k === 0 ? null : frac > 0 ? [x(k - 1) + step * frac, y(S[k - 1][1] + (S[k][1] - S[k - 1][1]) * frac)] : [x(k - 1), y(S[k - 1][1])];
+  const pts = []; for (let i = 0; i < k; i++) pts.push([x(i), y(S[i][1])]); if (frac > 0) pts.push(head);
+  const up = S[Math.max(0, k - 1)][1] >= S[0][1], music = MUSIC();
+  const c = {line: lineColorOf(d, up), hot: cssColor('--hot'), up: cssColor('--up'), down: cssColor('--down'), vwap: cssColor('--vwap'),
              grid: cssColor('--line'), mute: cssColor('--mute'), fiery: cssColor('--fiery'), ink: cssColor('--ink'), bg: cssColor('--bg'), panel: cssColor('--panel2')};
   g.font = '11px Geist, system-ui, sans-serif';
   // fiery runs
   g.fillStyle = c.fiery;
-  S.forEach((r, i) => { if (cur.fiery.has(r[0])) g.fillRect(x(i) - step / 2, top, step + 0.5, plotH); });
+  S.forEach((r, i) => { if (i < k && d.fiery.has(r[0])) g.fillRect(x(i) - step / 2, top, step + 0.5, plotH); });
   // grid and price axis
   g.strokeStyle = c.grid; g.lineWidth = 1; g.fillStyle = c.mute; g.textAlign = 'left';
-  for (let k = 0; k <= 5; k++) {
-    const p = minP + (maxP - minP) * k / 5, yy = Math.round(y(p)) + 0.5;
+  for (let q = 0; q <= 5; q++) {
+    const v = minP + (maxP - minP) * q / 5, yy = Math.round(y(v)) + 0.5;
     g.beginPath(); g.moveTo(0, yy); g.lineTo(plotW, yy); g.stroke();
-    g.fillText(p.toFixed(p < 10 ? 2 : 1), plotW + 8, yy + 4);
+    g.fillText(v.toFixed(v < 10 ? 2 : 1), plotW + 8, yy + 4);
   }
   // time grid and dates
   const span = Date.parse(S[n - 1][0]) - Date.parse(S[0][0]);
   const opt = span < 200 * 864e5 ? {month: 'short', day: 'numeric'} : {month: 'short', year: '2-digit'};
   const ticks = Math.max(2, Math.min(8, Math.floor(plotW / 110)));
   g.textAlign = 'center';
-  for (let k = 0; k < ticks; k++) {
-    const i = Math.round(k * (n - 1) / (ticks - 1)), xx = Math.round(x(i)) + 0.5;
+  for (let q = 0; q < ticks; q++) {
+    const i = Math.round(q * (n - 1) / (ticks - 1)), xx = Math.round(x(i)) + 0.5;
     g.strokeStyle = c.grid; g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, H - dateH); g.stroke();
     g.fillStyle = c.mute;
     g.fillText(new Date(S[i][0] + 'T12:00:00').toLocaleDateString(undefined, opt), Math.min(Math.max(xx, 24), plotW - 24), H - 6);
@@ -435,65 +652,63 @@ function drawChart(hoverIndex) {
     const seg = 3, gap = 1.5, rows = Math.max(1, Math.floor(volH / (seg + gap)));
     g.fillStyle = c.line;
     S.forEach((r, i) => {
-      if (!r[2]) return;
-      const k = Math.max(1, Math.round((r[2] / maxV) * rows));
-      for (let j = 0; j < k; j++) { g.globalAlpha = 0.18 + 0.5 * (j / rows); g.fillRect(x(i) - bw / 2, vBase - (j + 1) * (seg + gap) + gap, bw, seg); }
+      if (i >= k || !r[2]) return;
+      const h = Math.max(1, Math.round((r[2] / maxV) * rows));
+      for (let j = 0; j < h; j++) { g.globalAlpha = 0.18 + 0.5 * (j / rows); g.fillRect(x(i) - bw / 2, vBase - (j + 1) * (seg + gap) + gap, bw, seg); }
     });
   } else S.forEach((r, i) => {
+    if (i >= k) return;
     const h = (r[2] / maxV) * volH;
     g.fillStyle = i && r[1] < S[i - 1][1] ? c.down : c.up; g.globalAlpha = 0.35;
     g.fillRect(x(i) - bw / 2, vBase - h, bw, h);
   });
   g.globalAlpha = 1;
-  // compare line
-  if (compare && cur.bench) {
-    const k0 = S.findIndex(r => cur.benchAt[r[0]] > 0 && r[1] > 0);
+  // compare line (its genre index)
+  if (compare && d.bench) {
+    const k0 = S.findIndex(r => d.benchAt[r[0]] > 0 && r[1] > 0);
     if (k0 >= 0) {
-      const scale = S[k0][1] / cur.benchAt[S[k0][0]];
-      g.strokeStyle = idxColor[cur.bench.ticker] || c.vwap; g.lineWidth = 1.5; g.beginPath();
+      const scale = S[k0][1] / d.benchAt[S[k0][0]];
+      g.strokeStyle = idxColor[d.bench.ticker] || c.vwap; g.lineWidth = 1.5; g.beginPath();
       let on = false;
-      S.forEach((r, i) => { const b = cur.benchAt[r[0]]; if (i < k0 || b == null) return; const yy = y(Math.min(maxP, b * scale)); on ? g.lineTo(x(i), yy) : g.moveTo(x(i), yy); on = true; });
+      S.forEach((r, i) => { const b = d.benchAt[r[0]]; if (i < k0 || i >= k || b == null) return; const yy = y(Math.min(maxP, b * scale)); on ? g.lineTo(x(i), yy) : g.moveTo(x(i), yy); on = true; });
       g.stroke();
     }
   }
   // VWAP
   g.strokeStyle = c.vwap; g.setLineDash([4, 4]); g.lineWidth = 1.25; g.beginPath();
   let on = false;
-  S.forEach((r, i) => { if (r[3] == null) { on = false; return; } on ? g.lineTo(x(i), y(r[3])) : g.moveTo(x(i), y(r[3])); on = true; });
+  S.forEach((r, i) => { if (i >= k || r[3] == null) { on = false; return; } on ? g.lineTo(x(i), y(r[3])) : g.moveTo(x(i), y(r[3])); on = true; });
   g.stroke(); g.setLineDash([]);
-  // price: filled area + line
-  const grad = g.createLinearGradient(0, top, 0, top + plotH);
-  grad.addColorStop(0, c.line); grad.addColorStop(1, 'transparent');
-  g.beginPath(); S.forEach((r, i) => i ? g.lineTo(x(i), y(r[1])) : g.moveTo(x(i), y(r[1])));
-  g.lineTo(x(n - 1), top + plotH); g.lineTo(x(0), top + plotH); g.closePath();
-  if (music && skin === 'booth') {   // Booth: the price drawn like a track waveform, blue at the bottom and orange at the peaks
-    const wave = g.createLinearGradient(0, top, 0, top + plotH);
-    wave.addColorStop(0, '#ff8a1f'); wave.addColorStop(0.45, '#ffb15c'); wave.addColorStop(0.55, '#5aa7ff'); wave.addColorStop(1, '#1f5fd6');
-    g.fillStyle = wave; g.globalAlpha = 0.85;
-    const ww = Math.max(1, step * 0.62);
-    S.forEach((r, i) => { const yy = y(r[1]); g.fillRect(x(i) - ww / 2, yy, ww, top + plotH - yy); });
-    g.globalAlpha = 1;
-  } else { g.globalAlpha = 0.14; g.fillStyle = grad; g.fill(); g.globalAlpha = 1; }
-  g.strokeStyle = c.line; g.lineWidth = music ? 2.5 : 2; g.lineJoin = 'round';
-  if (glow) { g.shadowColor = c.line; g.shadowBlur = 12; }
-  g.beginPath();
-  S.forEach((r, i) => i ? g.lineTo(x(i), y(r[1])) : g.moveTo(x(i), y(r[1])));
-  g.stroke(); g.shadowBlur = 0;
+  // overlays: one line each in its own color
+  ovs.forEach(o => {
+    g.strokeStyle = o.color; g.lineWidth = 1.8; g.lineJoin = 'round';
+    if (music && (skin === 'club' || skin === 'radio' || skin === 'darkroom')) { g.shadowColor = o.color; g.shadowBlur = 8; }
+    g.beginPath(); let open = false;
+    o.vals.forEach((v, i) => { if (i >= k || v == null) { open = false; return; } open ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)); open = true; });
+    if (frac > 0 && o.vals[k] != null && o.vals[k - 1] != null) g.lineTo(head[0], y(o.vals[k - 1] + (o.vals[k] - o.vals[k - 1]) * frac));
+    g.stroke(); g.shadowBlur = 0;
+    let li = Math.min(k, n) - 1; while (li > 0 && o.vals[li] == null) li--;
+    if (li >= 0 && o.vals[li] != null) { g.fillStyle = o.color; g.beginPath(); g.arc(x(li), y(o.vals[li]), 2.6, 0, 7); g.fill(); }
+  });
+  // price: the theme's own line and fill
+  paintPrice(g, pts, {top, base: top + plotH, plotW, plotH, step, color: c.line, music, bg: c.bg, days: S.slice(0, pts.length).map(r => r[0])});
   // music mode: fiery stretches of the line glow hot
   if (music) {
     g.strokeStyle = c.hot; g.lineWidth = 3; g.shadowColor = c.hot; g.shadowBlur = 14;
     let open = false; g.beginPath();
     S.forEach((r, i) => {
-      if (!cur.fiery.has(r[0])) { open = false; return; }
+      if (i >= k || !d.fiery.has(r[0])) { open = false; return; }
       if (!open && i) g.moveTo(x(i - 1), y(S[i - 1][1]));
       open ? g.lineTo(x(i), y(r[1])) : i ? g.lineTo(x(i), y(r[1])) : g.moveTo(x(i), y(r[1]));
       open = true;
     });
     g.stroke(); g.shadowBlur = 0;
   }
+  // replay effects: streaks, then bursts on big gains and drops
+  if (rp || p.fx.length) drawEffects(g, p, {x, y, i0, S, k, cut, head, c, top, plotH, plotW, music});
   // releases (earnings days): a triangle, or a little record in music mode
   S.forEach((r, i) => {
-    if (!cur.releases[r[0]]) return;
+    if (i >= k || !d.releases[r[0]]) return;
     const xx = x(i), yy = top + plotH;
     g.fillStyle = c.ink;
     if (music) {
@@ -506,76 +721,218 @@ function drawChart(hoverIndex) {
     g.fillStyle = fill; g.fillRect(plotW + 1, yy - 9, AXIS - 2, 18);
     g.fillStyle = ink; g.textAlign = 'left'; g.fillText(text, plotW + 7, yy + 4);
   };
-  tag(y(S[n - 1][1]), num(S[n - 1][1], 2), c.line, inkOn(c.line));
+  if (head) tag(head[1], num(frac > 0 ? S[k - 1][1] + (S[k][1] - S[k - 1][1]) * frac : S[k - 1][1], 2), c.line, inkOn(c.line));
   // drag selection
-  if (drag && drag.moved) {
+  if (drag && drag.moved && drag.p === p) {
     const a = Math.min(drag.x0, drag.x1), b = Math.max(drag.x0, drag.x1);
     g.fillStyle = cssColor('--accent'); g.globalAlpha = 0.12; g.fillRect(a, top, b - a, plotH + volH); g.globalAlpha = 1;
   }
-  // crosshair + legend
-  const show = hoverIndex != null && hoverIndex >= 0 && hoverIndex < n && !drag;
-  const r = show ? S[hoverIndex] : S[n - 1];
+  // crosshair (on the same day in both charts) + legend
+  const hi = hoverDay && !drag && !rp ? S.findIndex(r => r[0] === hoverDay) : -1;
+  const show = hi >= 0;
+  const ri = show ? hi : Math.max(0, k - 1), r = S[ri];
   if (show) {
-    const xx = Math.round(x(hoverIndex)) + 0.5, yy = Math.round(y(r[1])) + 0.5;
+    const xx = Math.round(x(hi)) + 0.5, yy = Math.round(y(r[1])) + 0.5;
     g.strokeStyle = c.mute; g.setLineDash([3, 3]); g.lineWidth = 1;
     g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, H - dateH); g.moveTo(0, yy); g.lineTo(plotW, yy); g.stroke(); g.setLineDash([]);
     g.fillStyle = c.line; g.beginPath(); g.arc(xx, yy, 3.5, 0, 7); g.fill();
+    ovs.forEach(o => { const v = o.vals[hi]; if (v != null) { g.fillStyle = o.color; g.beginPath(); g.arc(xx, y(v), 3, 0, 7); g.fill(); } });
     tag(yy, num(r[1], 2), c.panel, c.ink);
-    const d = new Date(r[0] + 'T12:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
-    const tw = g.measureText(d).width + 14;
+    const dl = new Date(r[0] + 'T12:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+    const tw = g.measureText(dl).width + 14;
     g.fillStyle = c.panel; g.fillRect(Math.min(Math.max(xx - tw / 2, 0), plotW - tw), H - dateH, tw, dateH);
-    g.fillStyle = c.ink; g.textAlign = 'center'; g.fillText(d, Math.min(Math.max(xx, tw / 2), plotW - tw / 2), H - 6);
+    g.fillStyle = c.ink; g.textAlign = 'center'; g.fillText(dl, Math.min(Math.max(xx, tw / 2), plotW - tw / 2), H - 6);
   }
-  const rel = cur.releases[r[0]];
-  const prev = show && hoverIndex ? S[hoverIndex - 1][1] : null, dchg = prev ? r[1] / prev - 1 : null;
-  $('tip').innerHTML = `${esc(fmtDay(r[0]))} · ${music ? 'Heat' : isIdx ? 'Level' : 'Price'} <b>${num(r[1], 2)}</b>` +
+  const rel = d.releases[r[0]];
+  const prev = ri ? S[ri - 1][1] : null, dchg = show && prev ? r[1] / prev - 1 : null;
+  const who = split ? `<b class="pt">${esc(nameOf(d.meta))}</b> · ` : '';
+  p.tip.innerHTML = (p.hint ? `<span class="pick">Pick any ticker for this chart</span> · ` : '') + who + `${esc(fmtDay(r[0]))} · ${music ? 'Heat' : isIdx ? 'Level' : 'Price'} <b>${num(r[1], 2)}</b>` +
     (dchg != null && prev >= 0.5 ? ` <span class="${cls(dchg)}">${pct(dchg)}</span>` : '') +
     ` · ${w('Vol', 'Plays')} <b>${r[2]}</b>` + (r[3] != null ? ` · ${w('VWAP', 'Avg 30D')} <b>${num(r[3], 2)}</b>` : '') +
-    (r[5] != null ? ` · Skips <b>${Math.round(r[5] * 100)}%</b>` : '') + (rel ? ` · ${w('Released', 'Dropped')} <b>${esc(rel.title)}</b>` : '');
+    (r[5] != null ? ` · Skips <b>${Math.round(r[5] * 100)}%</b>` : '') + (rel ? ` · ${w('Released', 'Dropped')} <b>${esc(rel.title)}</b>` : '') +
+    ovs.map(o => o.vals[ri] == null ? '' : ` · <i class="dot" style="background:${o.color}"></i>${esc(nameOf(o.meta))} <b>${num(o.vals[ri], 2)}</b>${o.rebased ? '<small>rebased</small>' : ''}`).join('');
 }
 
-const chartIdx = clientX => { const G = geom(), [i0, i1] = windowIdx(); return Math.floor((clientX - G.box.left) / (G.plotW / (i1 - i0 + 1))); };
-$('chart').addEventListener('pointerdown', e => {
-  if (!cur || e.button !== 0) return;
-  stopReplay(false);
-  drag = {x0: e.clientX - $('chart').getBoundingClientRect().left, x1: 0, moved: false, id: e.pointerId};
-  drag.x1 = drag.x0;
-});
-$('chart').addEventListener('pointermove', e => {
-  if (!cur) return;
-  const x = e.clientX - $('chart').getBoundingClientRect().left;
-  if (drag) {
-    drag.x1 = x;
-    if (Math.abs(drag.x1 - drag.x0) > 6 && !drag.moved) { drag.moved = true; $('chart').setPointerCapture(drag.id); }
-    if (drag.moved) { redraw(); return; }
+// ---------- replay effects ----------
+// Big days are the largest day-on-day moves in the range shown. Hot streaks are 6+ days above the 30-day average; slides are 10+ falling days.
+function findEvents(p) {
+  const S = p.data.series, [i0, i1] = windowOf(S), ms = p.data.ms, events = [], runs = [];
+  if (i1 - i0 < 3) return {events, runs};
+  let maxP = 0; for (let i = i0; i <= i1; i++) maxP = Math.max(maxP, S[i][1]);
+  const moves = [];
+  for (let i = i0 + 1; i <= i1; i++) moves.push({i, dv: S[i][1] - S[i - 1][1], prev: S[i - 1][1]});
+  const q = (arr, f) => arr.length ? arr.sort((x, y) => x - y)[Math.floor((arr.length - 1) * f)] : 0;
+  const thr = {gain: Math.max(q(moves.filter(m => m.dv > 0).map(m => m.dv), 0.9), maxP * 0.07, 0.05),
+               loss: Math.max(q(moves.filter(m => m.dv < 0).map(m => -m.dv), 0.9), maxP * 0.05, 0.05)};
+  const cap = Math.max(2, Math.min(8, Math.round((i1 - i0) / 60)));
+  // the biggest moves first, spaced out so two bursts never land on top of each other
+  const gap = Math.max(6, Math.round((i1 - i0) / 14)), kept = [];
+  moves.map(m => ({...m, kind: m.dv > 0 ? 'gain' : 'loss'}))
+    .filter(m => Math.abs(m.dv) >= thr[m.kind] && (m.prev < 0.5 || Math.abs(m.dv) / m.prev >= (m.kind === 'gain' ? 0.15 : 0.12)))
+    .sort((a, b) => Math.abs(b.dv) / thr[b.kind] - Math.abs(a.dv) / thr[a.kind])
+    .forEach(m => { if (kept.filter(o => o.kind === m.kind).length < cap && !kept.some(o => Math.abs(o.i - m.i) < gap)) kept.push(m); });
+  kept.forEach(m => events.push({i: m.i, ms: ms[m.i], kind: m.kind,
+    label: m.prev >= 0.5 ? pct(m.dv / m.prev) : (m.dv > 0 ? '+' : '') + num(m.dv, 1) + (MUSIC() ? ' min' : '')}));
+  // hot streaks: 6+ days in a row running above the 30-day average; cold streaks: 10+ falling days that lose 40%+
+  let hs = null;
+  for (let i = i0; i <= i1 + 1; i++) {
+    const hot = i <= i1 && S[i][3] != null && S[i][1] > S[i][3] && S[i][1] > 0.2;
+    if (hot && hs == null) hs = i;
+    if (!hot && hs != null) { const e = i - 1; if (e - hs + 1 >= 6 && S[e][1] >= maxP * 0.15) runs.push({s: hs, e, dir: 1, off: 1, need: 6, len: e - hs + 1}); hs = null; }
   }
-  let i = chartIdx(e.clientX);
-  const [i0] = windowIdx();
-  for (let k = -3; k <= 3; k++) { const r = cur.series[i0 + i + k]; if (r && cur.releases[r[0]]) { i += k; break; } }
-  redraw(i);
+  let fs = i0;
+  for (let i = i0 + 1; i <= i1 + 1; i++) {
+    const falling = i <= i1 && S[i][1] < S[i - 1][1] * 0.998;
+    if (falling) continue;
+    const e = i - 1, len = e - fs;
+    if (len >= 10 && S[fs][1] >= maxP * 0.2 && S[e][1] / S[fs][1] - 1 <= -0.4) runs.push({s: fs, e, dir: -1, off: 0, need: 10, len});
+    fs = i;
+  }
+  runs.sort((a, b) => b.len - a.len).splice(Math.max(1, Math.round(cap / 2)));
+  runs.forEach(r => { const at = r.s + r.need - r.off; events.push({i: at, ms: ms[at], kind: r.dir > 0 ? 'streak' : 'slide'}); });
+  return {events, runs};
+}
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function spawnFx(p, e, now) {
+  p.fx.push({...e, t0: now, dur: e.kind === 'gain' || e.kind === 'loss' ? 1700 : 1100, seed: (e.i * 7919) % 997});
+}
+function drawEffects(g, p, E) {
+  const {x, y, i0, S, k, cut, c, top, plotH, plotW, music} = E, now = performance.now();
+  const ms = p.data.ms;
+  const pill = (px, py, text, col, a) => {
+    g.save(); g.globalAlpha = a; g.font = '600 11px Geist, system-ui, sans-serif';
+    const tw = g.measureText(text).width + 16, bx = Math.min(Math.max(px - tw / 2, 2), plotW - tw - 2), by = Math.max(top + 2, Math.min(top + plotH - 22, py));
+    g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(bx, by, tw, 20, 10) : g.rect(bx, by, tw, 20); g.fill();
+    g.fillStyle = inkOn(col); g.textAlign = 'center'; g.fillText(text, bx + tw / 2, by + 14); g.restore();
+  };
+  // live streaks during replay: the run glows and a counter rides its head
+  if (rp) (p.runs || []).forEach(run => {
+    const shownTo = Math.min(run.e, i0 + k - 1), days = shownTo - run.s + run.off;
+    if (days < run.need) return;
+    const after = (cut - ms[run.e]) / 864e5, fadeDays = Math.max(3, (S.length) / 40);
+    if (after > fadeDays) return;
+    const a = after > 0 ? Math.max(0, 1 - after / fadeDays) : 1, col = run.dir > 0 ? (music ? c.hot : c.up) : c.down;
+    g.save(); g.globalAlpha = 0.8 * a; g.strokeStyle = col; g.lineWidth = 4; g.lineCap = 'round'; g.shadowColor = col; g.shadowBlur = calm() ? 0 : 16;
+    g.beginPath();
+    for (let i = run.s; i <= shownTo; i++) { const xx = x(i - i0), yy = y(S[i - i0][1]); i === run.s ? g.moveTo(xx, yy) : g.lineTo(xx, yy); }
+    g.stroke(); g.restore();
+    const hx = x(shownTo - i0), hy = y(S[shownTo - i0][1]);
+    const text = run.dir > 0 ? w(`▲ ${days}-day hot streak`, `🔥 Hot streak · ${days} days`) : w(`▼ ${days}-day slide`, `❄ Cooling off · ${days} days`);
+    pill(hx, run.dir > 0 ? hy - 34 : hy + 12, text, col, a);
+  });
+  // bursts
+  p.fx = p.fx.filter(f => now - f.t0 < f.dur);
+  p.fx.forEach(f => {
+    const j = f.i - i0; if (j < 0 || j >= S.length) return;
+    const big = f.kind === 'gain' || f.kind === 'loss';
+    const t = (now - f.t0) / f.dur, ox = x(j), oy = y(S[j][1]), gain = f.kind === 'gain' || f.kind === 'streak';
+    const col = gain ? (music ? c.hot : c.up) : c.down;
+    g.save();
+    if (big && t < 0.35 && !calm()) { g.globalAlpha = 0.1 * (1 - t / 0.35); g.fillStyle = col; g.fillRect(0, top, plotW, plotH); }
+    // a ring that opens out
+    g.globalAlpha = Math.max(0, 1 - t); g.strokeStyle = col; g.lineWidth = 2;
+    g.beginPath(); g.arc(ox, oy, 5 + 36 * Math.sqrt(t), 0, 7); g.stroke();
+    if (!calm()) {   // sparks: up and out for a gain, falling for a drop
+      g.fillStyle = col;
+      for (let q = 0; q < 18; q++) {
+        const r1 = ((f.seed + q * 37) % 101) / 101, r2 = ((f.seed * 3 + q * 53) % 89) / 89;
+        const ang = gain ? -Math.PI * (0.1 + 0.8 * r1) : Math.PI * 2 * r1, sp = 30 + 60 * r2;
+        const px = ox + Math.cos(ang) * sp * t, py = oy + Math.sin(ang) * sp * t + (gain ? 10 : 70) * t * t;
+        g.globalAlpha = Math.max(0, 1 - t) * 0.9; g.fillRect(px - 1.5, py - 1.5, 3, 3);
+      }
+    }
+    g.restore();
+    if (!big) return;
+    const lift = gain ? -26 - 22 * t : 12 + 18 * t;
+    const word = gain ? w('Rally', music ? 'Heating up' : 'Rally') : w('Selloff', 'Cooling');
+    pill(ox, oy + lift, `${gain ? '▲' : '▼'} ${word} ${f.label}`, col, t < 0.75 ? 1 : Math.max(0, 1 - (t - 0.75) / 0.25));
+  });
+}
+
+// pointer: hover shows the day on both charts, drag zooms, wheel zooms, double-click resets
+const chartIdx = (p, clientX) => { const G = geom(p), [i0, i1] = windowOf(p.data.series); return Math.floor((clientX - G.box.left) / (G.plotW / (i1 - i0 + 1))); };
+panes.forEach(p => {
+  const cv = p.cv;
+  cv.addEventListener('pointerdown', e => {
+    if (!p.data || e.button !== 0) return;
+    if (split && p.k !== active) selectPane(p.k);
+    stopReplay(false);
+    drag = {p, x0: e.clientX - cv.getBoundingClientRect().left, x1: 0, moved: false, id: e.pointerId};
+    drag.x1 = drag.x0;
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!p.data) return;
+    const px = e.clientX - cv.getBoundingClientRect().left;
+    if (drag && drag.p === p) {
+      drag.x1 = px;
+      if (Math.abs(drag.x1 - drag.x0) > 6 && !drag.moved) { drag.moved = true; cv.setPointerCapture(drag.id); }
+      if (drag.moved) { redraw(); return; }
+    }
+    if (rp) return;
+    let i = chartIdx(p, e.clientX);
+    const [i0, i1] = windowOf(p.data.series);
+    for (let q = -3; q <= 3; q++) { const r = p.data.series[i0 + i + q]; if (r && p.data.releases[r[0]]) { i += q; break; } }
+    const r = p.data.series[Math.max(i0, Math.min(i1, i0 + i))];
+    redraw(r && r[0]);
+  });
+  cv.addEventListener('pointerup', e => {
+    if (!drag || drag.p !== p) return;
+    const dd = drag; drag = null;
+    if (!dd.moved) { redraw(); return; }
+    const G = geom(p), [i0, i1] = windowOf(p.data.series), step = G.plotW / (i1 - i0 + 1);
+    const a = Math.max(0, Math.floor(Math.min(dd.x0, dd.x1) / step)), b = Math.min(i1 - i0, Math.floor(Math.max(dd.x0, dd.x1) / step));
+    if (b - a >= 3) setView(p.data.series[i0 + a][0], p.data.series[i0 + b][0]); else redraw();
+  });
+  cv.addEventListener('pointercancel', () => { drag = null; redraw(); });
+  cv.addEventListener('pointerleave', () => { if (!drag && !rp) redraw(); });
+  cv.addEventListener('dblclick', () => setRange(0));
+  cv.addEventListener('wheel', e => {
+    if (!p.data) return;
+    stopReplay(false);
+    e.preventDefault();
+    const S = p.data.series, [i0, i1] = windowOf(S), n = S.length, wd = i1 - i0;
+    const at = i0 + Math.max(0, Math.min(wd, chartIdx(p, e.clientX)));
+    const nw = Math.max(14, Math.min(n - 1, Math.round(wd * (e.deltaY > 0 ? 1.2 : 0.83))));
+    let a = Math.round(at - (at - i0) * nw / (wd || 1)); a = Math.max(0, Math.min(n - 1 - nw, a));
+    setView(S[a][0], S[a + nw][0]);
+  }, {passive: false});
 });
-$('chart').addEventListener('pointerup', e => {
-  if (!drag) return;
-  const d = drag; drag = null;
-  if (!d.moved) { redraw(chartIdx(e.clientX)); return; }
-  const G = geom(), [i0, i1] = windowIdx(), step = G.plotW / (i1 - i0 + 1);
-  const a = Math.max(0, Math.floor(Math.min(d.x0, d.x1) / step)), b = Math.min(i1 - i0, Math.floor(Math.max(d.x0, d.x1) / step));
-  if (b - a >= 3) setView(cur.series[i0 + a][0], cur.series[i0 + b][0]); else redraw();
+$('chart-box').addEventListener('click', e => {
+  const x = e.target.closest('[data-ov-x]');
+  if (x) { removeOverlay(x.dataset.ovX, +x.dataset.pane); return; }
+  if (e.target.closest('.pane-x')) setSplit(false);
 });
-$('chart').addEventListener('pointercancel', () => { drag = null; redraw(); });
-$('chart').addEventListener('pointerleave', () => { if (!drag) redraw(); });
-$('chart').addEventListener('dblclick', () => setRange(0));
-// mouse wheel zooms around the cursor, like a trading chart
-$('chart').addEventListener('wheel', e => {
-  if (!cur) return;
-  stopReplay(false);
-  e.preventDefault();
-  const [i0, i1] = windowIdx(), n = cur.series.length, w = i1 - i0;
-  const at = i0 + Math.max(0, Math.min(w, chartIdx(e.clientX)));
-  const nw = Math.max(14, Math.min(n - 1, Math.round(w * (e.deltaY > 0 ? 1.2 : 0.83))));
-  let a = Math.round(at - (at - i0) * nw / (w || 1)); a = Math.max(0, Math.min(n - 1 - nw, a));
-  setView(cur.series[a][0], cur.series[a + nw][0]);
-}, {passive: false});
+$('split').addEventListener('click', () => setSplit(!split));
+
+// overlay picker: type a ticker, or pick its genre or one of your top artists
+const ovPop = $('ov-pop');
+function drawOvSuggest() {
+  const p = P(); if (!p.data) return;
+  const have = new Set([p.data.meta.ticker, ...p.overlays.map(o => o.meta.ticker)]);
+  const a = p.data.meta, picks = [];
+  if (a.kind === 'artist' && a.index) picks.push(a.index);
+  if (a.kind === 'artist' && a.region && M.byTicker[a.region]) picks.push(a.region);
+  if (a.kind === 'index') picks.push(...(a.members || []).map(t => M.byTicker[t]).filter(Boolean).sort((x, y) => y.latest.price - x.latest.price).slice(0, 5).map(x => x.ticker));
+  picks.push(...M.artists.filter(x => x.latest.tier !== 'delisted').sort((x, y) => y.latest.price - x.latest.price).slice(0, 8).map(x => x.ticker));
+  const list = [...new Set(picks)].filter(t => !have.has(t)).slice(0, 8);
+  $('ov-sug').innerHTML = list.map(t => `<button class="chip" data-ov-add="${esc(t)}">${esc(nameOf(M.byTicker[t]))}</button>`).join('');
+  $('ov-note').textContent = p.overlays.length >= 6 ? 'That’s the most for one chart (6).' : split ? `Adds to the ${active ? 'right' : 'left'} chart.` : '';
+}
+function toggleOv(open) {
+  ovPop.hidden = !open; $('ov-add').setAttribute('aria-expanded', String(open));
+  if (open) { drawOvSuggest(); $('ov-q').value = ''; $('ov-q').focus(); }
+}
+function pickOv(v) {
+  v = v.trim().toLowerCase().replace(/^\$/, ''); if (!v) return;
+  const all = [...M.indexes, ...M.regions, ...M.artists], t = v.split(' · ')[0];
+  const hit = all.find(a => a.ticker.toLowerCase() === t) || all.find(a => a.name.toLowerCase() === v) || all.find(a => a.name.toLowerCase().startsWith(v)) || all.find(a => a.name.toLowerCase().includes(v));
+  if (hit) addOverlay(hit.ticker).then(() => { $('ov-q').value = ''; drawOvSuggest(); });
+}
+$('ov-add').addEventListener('click', e => { e.stopPropagation(); toggleOv(ovPop.hidden); });
+$('ov-q').addEventListener('change', e => pickOv(e.target.value));
+$('ov-q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pickOv(e.target.value); } if (e.key === 'Escape') toggleOv(false); });
+ovPop.addEventListener('click', e => { const b = e.target.closest('[data-ov-add]'); if (b) addOverlay(b.dataset.ovAdd).then(drawOvSuggest); });
+document.addEventListener('click', e => { if (!ovPop.hidden && !e.target.closest('.ov-wrap')) toggleOv(false); });
 
 // ---------- range slider (brush) ----------
 let brush = null;
@@ -873,26 +1230,54 @@ $('recap-year').addEventListener('change', e => drawRecap(e.target.value));
 $('recap-close').addEventListener('click', () => $('recap-dlg').close());
 $('recap').addEventListener('click', e => { if (e.target.closest('button[data-t]')) $('recap-dlg').close(); });
 
-// ---------- replay: the chart plays through the history, a moving six-month window ----------
-let replayTimer = null;
+// ---------- replay: draws the selected range in from its first day to its last ----------
+// Whatever range is showing (1M, 3M, 6M, 1Y, All, or one you dragged) is what plays. The axis stays fixed
+// so the line climbs and falls inside it. About 8 seconds for a month, 20 for a year, 45 at most, at 1x.
+const SPEEDS = [0.5, 1, 2];
+let speed = SPEEDS.includes(store.get('speed')) ? store.get('speed') : 1, rp = null, fxRaf = 0;
+const speedLabel = () => (speed === 0.5 ? '½' : speed) + '×';
+$('speed').textContent = speedLabel();
+$('speed').addEventListener('click', () => {
+  speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; store.set('speed', speed);
+  $('speed').textContent = speedLabel(); $('speed').title = `Replay speed: ${speedLabel()}`;
+});
 function stopReplay(finish = true) {
-  if (!replayTimer) return;
-  clearInterval(replayTimer); replayTimer = null;
+  cancelAnimationFrame(fxRaf); fxRaf = 0;
+  panes.forEach(p => { p.fx = []; });
+  if (!rp) return;
+  cancelAnimationFrame(rp.raf); rp = null;
   $('replay').setAttribute('aria-pressed', 'false'); $('replay').textContent = '▶ Replay';
-  if (finish) setRange(182);
+  redraw();
 }
 function startReplay() {
   if (!cur) return;
-  const S = cur.series, n = S.length, win = Math.min(182, n - 1), stepDays = Math.max(1, Math.round(n / 360));
-  let end = Math.min(n - 1, 30);
+  const live = shownPanes().filter(p => p.data);
+  const spans = live.map(p => { const [a, b] = windowOf(p.data.series); return [p.data.ms[a], p.data.ms[b]]; });
+  const t0 = Math.min(...spans.map(s => s[0])), t1 = Math.max(...spans.map(s => s[1]));
+  if (!(t1 > t0)) return;
+  const days = (t1 - t0) / 864e5;
+  live.forEach(p => { Object.assign(p, findEvents(p)); p.fired = new Set(); p.fx = []; });
+  rp = {t0, t1, t: t0, dur: Math.min(45, Math.max(8, 7 + days * 0.035)) * 1000, last: performance.now(), raf: 0};
   $('replay').setAttribute('aria-pressed', 'true'); $('replay').textContent = '■ Stop';
-  replayTimer = setInterval(() => {
-    end = Math.min(n - 1, end + stepDays);
-    setView(S[Math.max(0, end - win)][0], S[end][0]);
-    if (end >= n - 1) stopReplay(true);
-  }, 50);
+  rp.raf = requestAnimationFrame(replayTick);
 }
-$('replay').addEventListener('click', () => replayTimer ? stopReplay(true) : startReplay());
+function replayTick(now) {
+  if (!rp) return;
+  const dt = Math.min(100, Math.max(0, now - rp.last)); rp.last = now;
+  rp.t = Math.min(rp.t1, rp.t + (rp.t1 - rp.t0) * dt * speed / rp.dur);
+  shownPanes().forEach(p => (p.events || []).forEach((e, j) => { if (e.ms <= rp.t && !p.fired.has(j)) { p.fired.add(j); spawnFx(p, e, now); } }));
+  shownPanes().forEach(p => drawChart(p, null));
+  if (rp.t < rp.t1) { rp.raf = requestAnimationFrame(replayTick); return; }
+  // done: the full range stays on screen; let the last sparks finish
+  rp = null;
+  $('replay').setAttribute('aria-pressed', 'false'); $('replay').textContent = '▶ Replay';
+  const settle = () => {
+    shownPanes().forEach(p => drawChart(p, null));
+    if (shownPanes().some(p => p.fx.length)) fxRaf = requestAnimationFrame(settle); else { fxRaf = 0; redraw(); }
+  };
+  fxRaf = requestAnimationFrame(settle);
+}
+$('replay').addEventListener('click', () => rp ? stopReplay(true) : startReplay());
 
 // ---------- heatmap: boxes sized by share of listening, colored by 30-day change ----------
 let hmGroup = 'genre';
@@ -1015,7 +1400,29 @@ function toggleSide(side) {
   store.set(side + 'Closed', closed);
   redraw();
 }
-$('left-toggle').addEventListener('click', () => toggleSide('left'));
+// the three-line button opens the menu: watchlist, charts, mode and theme, layouts and the rest
+const sideMenu = $('side-menu');
+function syncMenu() {
+  $('m-wl').checked = narrow() ? app.classList.contains('left-open') : !app.classList.contains('left-closed');
+  $('m-split').checked = split;
+  $('m-skin').value = skin; $('m-skin-row').hidden = !MUSIC();
+}
+function openMenu(open) {
+  sideMenu.hidden = !open; $('menu-bg').hidden = !open;
+  $('left-toggle').setAttribute('aria-expanded', String(open));
+  if (open) { syncMenu(); sideMenu.querySelector('input, button').focus(); } else $('left-toggle').focus({preventScroll: true});
+}
+$('left-toggle').addEventListener('click', () => openMenu(sideMenu.hidden));
+$('menu-close').addEventListener('click', () => openMenu(false));
+$('menu-bg').addEventListener('click', () => openMenu(false));
+$('m-wl').addEventListener('change', () => { if (narrow()) openMenu(false); toggleSide('left'); syncMenu(); });
+$('m-split').addEventListener('change', e => { openMenu(false); setSplit(e.target.checked); });
+$('m-ov').addEventListener('click', () => { openMenu(false); if (!board.mods.chart.open) setOpen('chart', true); setTimeout(() => toggleOv(true), 0); });
+$('m-skin').addEventListener('change', e => { skin = e.target.value; store.set('skin', skin); applyMode(); });
+$('m-recap').addEventListener('click', () => { openMenu(false); $('recap-open').click(); });
+$('m-own').addEventListener('click', () => { openMenu(false); $('own-dlg').showModal(); });
+sideMenu.addEventListener('click', e => { if (e.target.closest('[data-preset], [data-set-mode]')) setTimeout(syncMenu, 0); if (e.target.closest('[data-preset]')) openMenu(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sideMenu.hidden) openMenu(false); });
 $('backdrop').addEventListener('click', closeDrawers);
 
 (function makeResizer(el) {
@@ -1103,7 +1510,7 @@ const menu = $('layout-menu');
 $('layout-open').addEventListener('click', e => { e.stopPropagation(); menu.hidden = !menu.hidden; $('layout-open').setAttribute('aria-expanded', String(!menu.hidden)); if (!menu.hidden) drawModList(); });
 document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('.menu-wrap')) { menu.hidden = true; $('layout-open').setAttribute('aria-expanded', 'false'); } });
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || !$('side-menu').hidden) return;
   if (!menu.hidden) { menu.hidden = true; $('layout-open').setAttribute('aria-expanded', 'false'); return; }
   const k = MODS.find(x => board.mods[x].max);
   if (k) { board.mods[k].max = false; placeMod(k); saveBoard(); refreshMod(k); }
@@ -1236,6 +1643,7 @@ function applyMode() {
   document.querySelectorAll('.mode [data-set-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setMode === mode)));
   $('skin').value = skin;
   $('skin-pick').hidden = !MUSIC();
+  $('m-skin').value = skin; $('m-skin-row').hidden = !MUSIC();
   document.querySelectorAll('[data-m]').forEach(el => { if (el.dataset.t0 == null) el.dataset.t0 = el.textContent; el.textContent = MUSIC() ? el.dataset.m : el.dataset.t0; });
   $('q').placeholder = w('Search ticker, artist or genre', 'Search an artist or genre');
   if (!M) return;
