@@ -132,7 +132,7 @@ function emptyMarket() {
 
 function start(data, files, label, who) {
   M = data;
-  drawWho(who);
+  drawWho(who || null, label);
   for (const k of Object.keys(cache)) delete cache[k];
   if (files) Object.assign(cache, files);
   idxColor = {}; cur = null; newsMode = 'mine';
@@ -161,13 +161,20 @@ function start(data, files, label, who) {
   restoreCharts((fromHash || M.indexes[0]).ticker, fromHash && fromHash.ticker);
 }
 // the random listener's profile, as a card on the board (hidden for real data and the plain sample)
-function drawWho(who) {
-  const el = $('who');
-  if (!who || !who.traits || !who.traits.length) { el.hidden = true; return; }
-  $('who-traits').innerHTML = who.traits.map(t => `<li><i aria-hidden="true">${esc(t.icon)}</i><span><small>${esc(t.label)}</small>${esc(t.text)}</span></li>`).join('');
-  el.hidden = false;
+// On a phone there's always a strip here with Random listener and Use my data, since the top bar has no room for them.
+let lastWho = null, whoHidden = false, lastLabel = '';
+function drawWho(who, label) {
+  const el = $('who'), has = !!(who && who.traits && who.traits.length);
+  if (who !== undefined) { if (who !== lastWho) whoHidden = false; lastWho = who; }
+  if (label !== undefined) lastLabel = label || '';
+  el.classList.toggle('intro', !has);
+  $('who-kick').textContent = has ? 'Random listener' : /random|sample/i.test(lastLabel) || !lastLabel ? 'Sample market' : 'Your listening';
+  $('who-sub').textContent = has ? '' : /random|sample/i.test(lastLabel) || !lastLabel ? 'Real artists, made-up listening. Deal a random listener, or load your own Spotify or Last.fm history.' : 'Loaded in this browser only.';
+  $('who-traits').innerHTML = has ? lastWho.traits.map(t => `<li><i aria-hidden="true">${esc(t.icon)}</i><span><small>${esc(t.label)}</small>${esc(t.text)}</span></li>`).join('') : '';
+  el.hidden = whoHidden || (!has && !narrow());
 }
-$('who-x').addEventListener('click', () => { $('who').hidden = true; });
+$('who-x').addEventListener('click', () => { whoHidden = true; $('who').hidden = true; });
+$('who-own').addEventListener('click', () => $('own-dlg').showModal());
 window.Ticker = {load: (market, files, label, who) => { document.documentElement.classList.remove('no-market'); start(market, files, label, who); }, reload: () => loadSiteMarket()};
 loadSiteMarket();
 
@@ -414,10 +421,11 @@ const OV_COLORS = ['#ffb020', '#36c5f0', '#e86bff', '#7bd389', '#ff6b81', '#c7a4
 const MAX_CHARTS = 4;
 const panes = [0, 1, 2, 3].map(k => ({k, el: document.querySelector(`.pane[data-pane="${k}"]`), cv: $(k ? 'chart' + (k + 1) : 'chart'), tip: $(k ? 'tip' + (k + 1) : 'tip'),
   chips: $('chips-' + k), data: null, overlays: [], fx: [], events: [], runs: [], fired: new Set(), hint: false}));
-let active = 0, nCharts = 1, split = false;   // split: more than one chart showing
+let active = 0, nCharts = 1, split = false, restoring = false;   // split: more than one chart showing
 const P = () => panes[active];
-const shownPanes = () => panes.slice(0, nCharts);
-const saveCharts = () => store.set('charts', {n: nCharts, split, t: shownPanes().map(p => p.data ? p.data.meta.ticker : null), ov: shownPanes().map(p => p.overlays.map(o => o.meta.ticker))});
+const nShown = () => narrow() ? 1 : nCharts;   // phones show one chart (overlays still work); the rest wait for a wider screen
+const shownPanes = () => panes.slice(0, nShown());
+const saveCharts = () => { const kept = panes.slice(0, nCharts); store.set('charts', {n: nCharts, split: nCharts > 1, t: kept.map(p => p.data ? p.data.meta.ticker : null), ov: kept.map(p => p.overlays.map(o => o.meta.ticker))}); };
 
 async function loadTicker(ticker) {
   const a = M.byTicker[ticker];
@@ -451,10 +459,12 @@ function lineColorOf(d, up) {
 }
 
 function markPanes() {
-  split = nCharts > 1;
+  const n = nShown();
+  if (active >= n && !restoring) { active = 0; if (panes[0].data) cur = panes[0].data; }
+  split = n > 1;
   $('chart-box').classList.toggle('split', split);
-  $('chart-box').dataset.n = nCharts;
-  panes.forEach(p => { p.el.hidden = p.k >= nCharts; p.el.classList.toggle('on', split && p.k === active); });
+  $('chart-box').dataset.n = n;
+  panes.forEach(p => { p.el.hidden = p.k >= n; p.el.classList.toggle('on', split && p.k === active); });
   $('split').disabled = nCharts >= MAX_CHARTS;
   $('split').textContent = nCharts >= MAX_CHARTS ? '◫ 4 charts' : '◫ Add chart';
   $('split').title = nCharts >= MAX_CHARTS ? 'Four charts is the most. Close one with its ✕ to add another.' : 'Add a chart next to the ones showing (up to four)';
@@ -517,12 +527,14 @@ async function restoreCharts(first, fromHash) {
   const more = (saved.t || []).slice(1, saved.n || (saved.split ? 2 : 1)).filter(ok).slice(0, MAX_CHARTS - 1);
   nCharts = 1 + more.length; active = 0; markPanes();
   await openTicker(first);
+  restoring = true;
   for (let k = 1; k < nCharts; k++) {
     active = k; markPanes();
     await openTicker(more[k - 1]);
     const orig = saved.t.indexOf(more[k - 1]);
     for (const t of (saved.ov || [])[orig] || []) if (ok(t)) await addOverlay(t, k);
   }
+  restoring = false;
   if (nCharts > 1) { active = 0; cur = panes[0].data; markPanes(); await openTicker(first); }
   for (const t of (saved.ov || [])[0] || []) if (ok(t)) await addOverlay(t, 0);
 }
@@ -1917,6 +1929,7 @@ function syncMenu() {
   $('m-wl').checked = narrow() ? app.classList.contains('left-open') : !app.classList.contains('left-closed');
   $('m-charts').value = String(nCharts);
   $('m-skin').value = skin;
+  $('m-charts-row').hidden = narrow();
 }
 function openMenu(open) {
   sideMenu.hidden = !open; $('menu-bg').hidden = !open;
@@ -1933,6 +1946,8 @@ $('m-skin').addEventListener('change', e => { skin = e.target.value; store.set('
 $('m-recap').addEventListener('click', () => { openMenu(false); $('recap-open').click(); });
 $('m-own').addEventListener('click', () => { openMenu(false); $('own-dlg').showModal(); });
 sideMenu.addEventListener('click', e => { if (e.target.closest('[data-preset]')) setTimeout(syncMenu, 0); if (e.target.closest('[data-preset]')) openMenu(false); });
+$('m-own2').addEventListener('click', () => { openMenu(false); $('own-dlg').showModal(); });
+sideMenu.addEventListener('click', e => { if (e.target.closest('[data-demo]')) openMenu(false); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !sideMenu.hidden) openMenu(false); });
 $('backdrop').addEventListener('click', closeDrawers);
 
@@ -2031,7 +2046,7 @@ function drawModList() {
 document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
   board = presetLayout(b.dataset.preset); fixOrder(); saveBoard(); layoutBoard(); refreshAll();
 }));
-matchMedia('(max-width: 900px)').addEventListener('change', () => { MODS.forEach(placeMod); refreshAll(); });
+matchMedia('(max-width: 900px)').addEventListener('change', () => { markPanes(); MODS.forEach(placeMod); refreshAll(); drawWho(lastWho); });
 const menu = $('layout-menu');
 $('layout-open').addEventListener('click', e => { e.stopPropagation(); menu.hidden = !menu.hidden; $('layout-open').setAttribute('aria-expanded', String(!menu.hidden)); if (!menu.hidden) drawModList(); });
 document.addEventListener('click', e => { if (!menu.hidden && !e.target.closest('.menu-wrap')) { menu.hidden = true; $('layout-open').setAttribute('aria-expanded', 'false'); } });
@@ -2060,7 +2075,8 @@ $('board').addEventListener('click', e => {
 
 // dragging by the title bar, and resizing from the right edge, bottom edge or corner
 let act = null;
-document.querySelectorAll('.mod').forEach(el => el.insertAdjacentHTML('beforeend', '<span class="mod-edge r" aria-hidden="true"></span><span class="mod-edge b" aria-hidden="true"></span>'));
+document.querySelectorAll('.mod').forEach(el => { el.insertAdjacentHTML('beforeend', '<span class="mod-edge r" aria-hidden="true"></span><span class="mod-edge b" aria-hidden="true"></span>');
+  el.querySelector('.mod-head').insertAdjacentHTML('afterbegin', '<span class="mod-drag" aria-hidden="true" title="Drag to move">⋮⋮</span>'); });
 $('board').addEventListener('pointerdown', e => {
   const el = e.target.closest('.mod'); if (!el || e.button !== 0) return;
   const k = el.dataset.mod, m = board.mods[k];
@@ -2080,7 +2096,7 @@ $('board').addEventListener('pointerdown', e => {
 // phones: the boxes stack, so dragging a title bar moves the box up or down the stack
 let lift = null;
 function phoneDown(e, el, k) {
-  if (!e.target.closest('.mod-head') || e.target.closest('button, input, select, a')) return;
+  if (!e.target.closest('.mod-drag')) return;   // only the ⋮⋮ handle moves a box, so the rest of the title bar scrolls the page
   lift = {k, el, sy: e.clientY, on: false};
   el.setPointerCapture(e.pointerId);
 }

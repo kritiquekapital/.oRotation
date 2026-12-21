@@ -753,8 +753,7 @@ dialog.wide{width:min(900px,calc(100vw - 24px))}
   .mod.collapsed .mod-body,.mod.collapsed .mod-grip{display:none}
   .mod.collapsed .mod-head{border-bottom:0}
   #mod-chart.collapsed{height:auto!important}
-  .mod-head{cursor:grab;touch-action:none}
-  .mod-title::before{content:'⋮⋮';margin-right:6px;letter-spacing:-.2em;opacity:.45}
+  .mod-head{cursor:default;touch-action:pan-y}
   .mod.lifting{box-shadow:0 10px 30px rgba(0,0,0,.45);outline:2px solid var(--accent);z-index:5!important;opacity:.96}
   .mod.lifting .mod-head{cursor:grabbing}
   .mod-btn[data-act=close]{font-size:14px}
@@ -784,3 +783,40 @@ dialog.wide{width:min(900px,calc(100vw - 24px))}
 @media (max-width:900px){
   .who{position:relative;left:auto;bottom:auto;width:auto;order:-1;flex:none;box-shadow:none}
 }
+
+/* ---------- phones, round 2: one scroll for the whole page ---------- */
+.mod-drag{display:none;place-items:center;width:30px;height:32px;margin-left:-8px;flex:none;color:var(--mute);font-size:14px;letter-spacing:-.2em;cursor:grab;touch-action:none;opacity:.7}
+@media (max-width:900px){
+  .mod-body,.rpane,.pane{max-height:none!important;overflow:visible!important;flex:none}
+  #mod-chart .mod-body,#mod-chart .pane{overflow:hidden!important}
+  #mod-chart .mod-body{flex:1}
+  #pane-heat{height:62vh;overflow:hidden!important}
+  #pane-net{height:58vh;overflow:hidden!important}
+  #pane-world{height:60vh;overflow:hidden!important}
+  .mod-drag{display:grid}
+  #split,#m-charts-row{display:none!important}
+  .who{order:-1}
+  .who.intro .who-traits{display:none}
+}
+.who.intro .who-new-a,.who:not(.intro) .who-new-b{display:none}
+.who-sub{margin:-2px 0 8px;font-size:12.5px}
+.who-sub:empty{display:none}
+.who-own{font-size:12px;min-height:28px;padding:0 10px}
+.who.intro .who-new,.who.intro .who-own{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.who.intro .who-own{background:transparent;color:var(--ink);border-color:var(--line)}
+@media (max-width:900px){.who-head{flex-wrap:wrap}.who.intro .who-head .who-kick{flex-basis:calc(100% - 40px)}.who.intro .who-new,.who.intro .who-own{flex:1;min-height:36px;font-size:13px}.who.intro .who-x{order:-1;margin-left:auto}}
+
+/* the side menu's quick data buttons */
+.m-data{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:4px 0 4px}
+.m-data-b{justify-content:center;text-align:center;border:1px solid var(--line);border-radius:8px;min-height:38px;font-weight:600}
+.m-data-b[data-demo]{background:var(--accent);color:var(--on-accent);border-color:transparent}
+
+/* box lists (menu and Layout): names on the left, a quiet check on the right */
+.m-mods,#mod-list{display:flex!important;flex-direction:column;gap:0;margin:2px 0 8px}
+.m-mods label,#mod-list label{display:flex!important;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:10px;min-height:38px;margin:0;padding:0 2px;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);font-size:14px;cursor:pointer}
+.m-mods label:last-child,#mod-list label:last-child{border-bottom:0}
+.m-mods input,#mod-list input{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:0;flex:none;border:1.5px solid var(--line);border-radius:6px;background:transparent;display:grid;place-items:center;cursor:pointer;transition:background .12s,border-color .12s}
+.m-mods input::after,#mod-list input::after{content:'';width:9px;height:5px;border-left:2px solid var(--on-accent);border-bottom:2px solid var(--on-accent);transform:translateY(-1px) rotate(-45deg);opacity:0}
+.m-mods input:checked,#mod-list input:checked{background:var(--accent);border-color:var(--accent)}
+.m-mods input:checked::after,#mod-list input:checked::after{opacity:1}
+.m-mods input:focus-visible,#mod-list input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

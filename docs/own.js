@@ -231,7 +231,7 @@ drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
 
 // ---------- "Random listener" buttons: a new made-up listener over the sample's artists, each press ----------
 async function loadDemo(btn) {
-  const was = btn && btn.textContent;
+  const was = btn && btn.innerHTML;
   if (btn) { btn.disabled = true; btn.textContent = 'Dealing…'; }
   try {
     status('Making up a new listener…');
@@ -242,7 +242,7 @@ async function loadDemo(btn) {
     status(`Your listener: ${profile}. Press again to meet someone else.`);
     setTimeout(() => { const d = $('own-dlg'); if (d && d.open) d.close(); }, 2600);
   } catch (e) { status(`Couldn't load the sample: ${e.message}`); }
-  finally { if (btn) { btn.disabled = false; btn.textContent = was; } }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = was; } }
 }
 document.addEventListener('click', e => {
   const quick = e.target.closest('[data-demo-quick]');   // the listener card's own button: deal again without the dialog

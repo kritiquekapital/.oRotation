@@ -75,9 +75,11 @@
 
   <section id="board" aria-label="Workspace">
     <aside class="who" id="who" aria-label="Who this listener is" hidden>
-      <div class="who-head"><span class="who-kick">Random listener</span>
-        <button class="ghost who-new" data-demo-quick>New listener</button>
-        <button class="icon who-x" id="who-x" aria-label="Hide the listener card">✕</button></div>
+      <div class="who-head"><span class="who-kick" id="who-kick">Random listener</span>
+        <button class="ghost who-new" data-demo-quick><span class="who-new-a">New listener</span><span class="who-new-b">Random listener</span></button>
+        <button class="ghost who-own" id="who-own">Use my data</button>
+        <button class="icon who-x" id="who-x" aria-label="Hide this card">✕</button></div>
+      <p class="who-sub meta" id="who-sub"></p>
       <ul class="who-traits" id="who-traits"></ul>
     </aside>
     <article class="mod" id="mod-chart" data-mod="chart" aria-label="Chart">
@@ -254,9 +256,10 @@
 <div class="menu-bg" id="menu-bg" hidden></div>
 <nav class="side-menu" id="side-menu" aria-label="Menu" hidden>
   <div class="dlg-head"><h2>.oRotation</h2><button class="icon" id="menu-close" aria-label="Close the menu">✕</button></div>
+  <div class="m-data"><button class="mi m-data-b" data-demo>Random listener</button><button class="mi m-data-b" id="m-own2">Use my data</button></div>
   <h3>View</h3>
   <label class="switch"><input type="checkbox" id="m-wl"><span>Watchlist</span></label>
-  <label class="mi-row"><span>Charts</span><select id="m-charts"><option value="1">One</option><option value="2">Two</option><option value="3">Three</option><option value="4">Four</option></select></label>
+  <label class="mi-row" id="m-charts-row"><span>Charts</span><select id="m-charts"><option value="1">One</option><option value="2">Two</option><option value="3">Three</option><option value="4">Four</option></select></label>
   <button class="mi" id="m-ov">+ Add an overlay to the chart</button>
   <h3>Mode</h3>
   <label class="mi-row" id="m-skin-row"><span>Theme</span>
