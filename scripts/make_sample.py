@@ -306,6 +306,9 @@ GENRE_WEIGHT = {"Pop": 3.0, "Hip-hop": 2.4, "Latin": 2.1, "R&B": 1.5, "K-pop": 1
                 "French": 0.8, "Brazilian": 0.9, "Arabic & Turkish": 0.6, "Mandopop": 0.6, "Reggae": 0.6,
                 "Jazz & classical": 0.7, "Hyperpop": 0.8, "Russian": 0.6}
 
+# tickers picked by hand; everyone else gets one made from their name
+TICKERS = {"Taylor Swift": "SWFT"}
+
 START, END = datetime(2024, 1, 1), datetime(2026, 12, 15)
 DAYS = (END - START).days
 
@@ -379,6 +382,7 @@ data = {
     "start": plays[0][0],
     "artists": [[n, g, cc, songs] for n, g, cc, songs in ARTISTS],
     "releases": [[INDEX[n], day, title, kind] for n, day, title, kind in RELEASES],
+    "tickers": TICKERS,
     "plays": flat,
 }
 out = ROOT / "docs" / "sample.json.gz"
