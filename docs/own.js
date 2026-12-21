@@ -41,7 +41,122 @@ async function buildSample() {
   const {market, files} = E.build(s.plays, {genres: s.genres, tickers: s.tickers, countries: s.countries, releases: s.releases});
   return {market, files, label: s.label};
 }
-window.RotationSample = {build: buildSample};
+// A random listener: the sample's artists, songs and real release days, with brand new made-up listening.
+// Each press builds a profile that reads like a person: a home base (one or two genres for about half
+// their plays), neighbor genres they drift into, comfort artists who never leave, a stan surprise from
+// far outside their usual taste, a phase they dove into for a few months, a seasonal habit, new finds
+// and a few artists they drop. The profile comes back as one line, shown when the market loads.
+const NEAR = {
+  'Pop': ['R&B', 'K-pop', 'Indie', 'Electronic', 'Latin'], 'Hip-hop': ['R&B', 'UK rap', 'Afrobeats', 'Latin', 'Pop'],
+  'Latin': ['Pop', 'Brazilian', 'Reggae', 'Hip-hop'], 'R&B': ['Hip-hop', 'Pop', 'Afrobeats', 'Jazz & classical'],
+  'K-pop': ['J-pop', 'Pop', 'Mandopop', 'Hyperpop'], 'Rock': ['Indie', 'Country', 'Electronic', 'Russian'],
+  'Indie': ['Rock', 'Hyperpop', 'Pop', 'Electronic', 'Jazz & classical'], 'Country': ['Rock', 'Pop', 'Indie'],
+  'Afrobeats': ['R&B', 'Hip-hop', 'Reggae', 'UK rap', 'Latin'], 'Electronic': ['Hyperpop', 'Pop', 'Indie', 'Russian', 'French'],
+  'South Asian': ['Pop', 'Arabic & Turkish', 'Hip-hop'], 'J-pop': ['K-pop', 'Mandopop', 'Electronic', 'Indie'],
+  'UK rap': ['Hip-hop', 'Afrobeats', 'Electronic', 'French'], 'French': ['UK rap', 'Electronic', 'Pop', 'Afrobeats'],
+  'Brazilian': ['Latin', 'Jazz & classical', 'Reggae', 'Pop'], 'Arabic & Turkish': ['French', 'South Asian', 'Pop'],
+  'Mandopop': ['K-pop', 'J-pop', 'Pop'], 'Reggae': ['Afrobeats', 'Hip-hop', 'Latin'], 'Jazz & classical': ['R&B', 'Indie', 'Brazilian'],
+  'Hyperpop': ['Electronic', 'Indie', 'Pop', 'K-pop'], 'Russian': ['Electronic', 'Rock', 'Hyperpop'],
+};
+const lowerGenre = g => /^(Pop|Rock|Indie|Country|Electronic|Hip-hop|Hyperpop|Reggae|Jazz & classical)$/.test(g) ? g.toLowerCase() : g;
+async function randomListener() {
+  const s = await readSample(), A = await sampleArtists();
+  const R = Math.random, rnd = (a, b) => a + R() * (b - a), pick = arr => arr[Math.floor(R() * arr.length)];
+  const shuffle = arr => arr.map(x => [R(), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  const DAY = 864e5, t0 = Math.min(...s.plays.slice(0, 50).map(p => p.t)), t1 = s.plays[s.plays.length - 1].t;
+  const days = Math.floor((t1 - t0) / DAY), dayDate = d => new Date(t0 + d * DAY);
+  const genres = [...new Set(A.map(a => a.genre))].filter(g => A.some(a => a.genre === g && a.songs.length));
+  const near = g => (NEAR[g] || []).filter(x => genres.includes(x));
+
+  // 1. home base, 2. neighbors, everything else is far away
+  const home = [pick(genres)];
+  if (R() < 0.5 && near(home[0]).length) home.push(pick(near(home[0])));
+  const nb = shuffle([...new Set(home.flatMap(near))].filter(g => !home.includes(g))).slice(0, 2 + Math.floor(R() * 2));
+  const far = genres.filter(g => !home.includes(g) && !nb.includes(g));
+  const gw = {};
+  genres.forEach(g => { gw[g] = home.includes(g) ? rnd(2.6, 3.6) / home.length * 1.4 : nb.includes(g) ? rnd(0.6, 1.3) : rnd(0, 0.08); });
+
+  // artists: bigger names (earlier in each genre's list) are more likely to be played; far genres are mostly never found
+  const rank = {}; A.forEach(a => { rank[a.genre] = (rank[a.genre] || 0); a._r = rank[a.genre]++; });
+  const pool = A.filter(a => a.songs.length && (gw[a.genre] > 0.5 || R() < 0.35));
+  const level = new Map(pool.map(a => [a, gw[a.genre] * rnd(0.3, 1.7) / (a._r + 1) ** 0.6]));
+
+  // 3. comfort artists: three or four from home, steady near the top the whole time
+  const comfort = shuffle(pool.filter(a => home.includes(a.genre))).slice(0, 3 + Math.floor(R() * 2));
+  const topLevel = Math.max(...level.values());
+  comfort.forEach(a => level.set(a, Math.max(level.get(a), topLevel) * rnd(0.9, 1.4)));
+  // 4. the stan surprise: one artist (sometimes two) from far away, played as hard as the favorites
+  const stanPool = A.filter(a => a.songs.length && far.includes(a.genre) && a._r < 4);
+  const stans = shuffle(stanPool).slice(0, R() < 0.3 ? 2 : 1);
+  stans.forEach(a => { if (!level.has(a)) pool.push(a); level.set(a, topLevel * rnd(1.0, 1.5)); });
+  // 5. a phase: a genre they dive into for a few months, then drop
+  const phaseG = pick(far.filter(g => !stans.some(a => a.genre === g)).concat(nb.slice(0, 1)));
+  const pStart = 30 + Math.floor(R() * Math.max(1, days - 200)), pLen = 60 + Math.floor(R() * 90);
+  const phaseArtists = shuffle(A.filter(a => a.genre === phaseG && a.songs.length && a._r < 5)).slice(0, 3);
+  phaseArtists.forEach(a => { if (!level.has(a)) { pool.push(a); level.set(a, 0); } });
+  const phaseBoost = d => d < pStart - 20 || d > pStart + pLen + 30 ? 0 : Math.min(1, (d - pStart + 20) / 20, (pStart + pLen + 30 - d) / 30);
+  // 6. habits: one seasonal artist, some new finds, a few dropped
+  const seasonal = pick(pool.filter(a => !comfort.includes(a) && !stans.includes(a) && !phaseArtists.includes(a) && gw[a.genre] > 0.5)) || null;
+  const peak = Math.floor(R() * 365);
+
+  const arts = pool.map(a => {
+    const base = level.get(a), rel = (s.releases[a.name] || []).map(([d]) => Math.round((Date.parse(d) - t0) / DAY));
+    let shape;
+    if (comfort.includes(a)) shape = d => base * (1 + 0.25 * Math.sin(d / rnd(40, 90)));
+    else if (stans.includes(a)) { const from = R() < 0.5 ? 0 : Math.floor(R() * days * 0.5); shape = d => d < from ? base * 0.1 : base * (1 + 0.3 * Math.sin(d / 50)); }
+    else if (phaseArtists.includes(a)) { const top = topLevel * rnd(0.7, 1.2); shape = d => base + top * phaseBoost(d); }
+    else if (a === seasonal) shape = d => base * (0.15 + Math.max(0, Math.cos(2 * Math.PI * (d - peak) / 365)) ** 6 * 4);
+    else {
+      const kind = pick(['steady', 'steady', 'steady', 'spike', 'riser', 'fade', 'new', 'gone']);
+      const at = 60 + Math.floor(R() * Math.max(1, days - 120)), w = rnd(15, 60), wave = rnd(30, 120);
+      shape = d => kind === 'spike' ? base * 0.6 + (d < at ? 0 : base * 4 * Math.exp(-(d - at) / w))
+        : kind === 'riser' ? base * Math.min(1.6, Math.max(0.05, (d - at + 200) / 300))
+        : kind === 'fade' ? base * Math.max(0.05, 1.5 - d / Math.max(at, 200))
+        : kind === 'new' ? (d < at ? 0 : base * 1.3) : kind === 'gone' ? (d < at ? base : 0)
+        : base * (1 + 0.45 * Math.sin(d / wave));
+    }
+    const fav = a.songs.map(() => R() ** 2);   // each listener has their own favorite songs
+    const bump = Math.max(base, topLevel * 0.2);
+    return {...a, level: d => shape(d) + rel.reduce((x, r) => x + (d >= r ? bump * 2.2 * Math.exp(-(d - r) / 25) : 0), 0),
+            skip: 0.04 + R() * 0.3, len: rnd(150, 260), fav};
+  });
+  const poisson = lam => { if (lam <= 0) return 0; if (lam > 30) return Math.max(0, Math.round(lam + Math.sqrt(lam) * (R() + R() + R() - 1.5) * 2)); const L = Math.exp(-lam); let k = 0, q = 1; for (;;) { q *= R(); if (q <= L) return k; k++; } };
+  const perDay = rnd(20, 60), plays = [];
+  for (let d = 0; d <= days; d++) {
+    const lv = arts.map(a => Math.max(0, a.level(d))), tot = lv.reduce((x, y) => x + y, 0) || 1, scale = perDay * rnd(0.6, 1.4) / tot, queue = [];
+    arts.forEach((a, k) => { for (let n = poisson(lv[k] * scale); n > 0; n--) queue.push(a); });
+    let t = t0 + d * DAY + (7 + Math.floor(R() * 15)) * 36e5;
+    for (const a of shuffle(queue)) {
+      const skipped = R() < a.skip, sec = skipped ? 3 + Math.floor(R() * 27) : Math.max(31, Math.round(a.len + (R() - 0.5) * 50));
+      let r = R() * a.fav.reduce((x, y) => x + y, 0), si = 0; while (si < a.fav.length - 1 && (r -= a.fav[si]) > 0) si++;
+      plays.push({t, artist: a.name, track: a.songs[si], ms: sec * 1000, skipped, src: 'spotify'});
+      t += (sec + Math.floor(R() * 15)) * 1000; if (R() < 0.04) t += (2 + Math.floor(R() * 4)) * 36e5;
+    }
+  }
+  const {market, files} = E.build(plays, {genres: s.genres, countries: s.countries, releases: s.releases, tickers: s.tickers});
+
+  // the profile in one line
+  const pd = dayDate(pStart + Math.floor(pLen / 2)), mo = pd.getUTCMonth();
+  const season = mo <= 1 || mo === 11 ? 'winter' : mo <= 4 ? 'spring' : mo <= 7 ? 'summer' : 'fall';
+  const year = mo === 11 ? pd.getUTCFullYear() + 1 : pd.getUTCFullYear();
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const parts = [`${home.map(lowerGenre).join(' and ')} at heart`,
+    `secret ${stans.map(a => a.name).join(' and ')} stan`,
+    phaseArtists.length ? `had ${/^(R&B|[aeio])/i.test(phaseG) ? 'an' : 'a'} ${lowerGenre(phaseG)} phase in ${season} ${year}` : '',
+    seasonal ? `${seasonal.name} every ${MONTHS[dayDate(peak).getUTCMonth()]}` : ''].filter(Boolean);
+  const profile = parts.join(' · ');
+  return {market, files, profile, label: `random listener: ${profile}`};
+}
+async function sampleArtists() {
+  const s = await readSample();
+  if (!s.artistList) {
+    const songs = new Map();
+    s.plays.forEach(p => { if (p.track) { let x = songs.get(p.artist); if (!x) songs.set(p.artist, x = new Set()); x.add(p.track); } });
+    s.artistList = Object.keys(s.genres).map(name => ({name, genre: s.genres[name], songs: [...(songs.get(name) || [])]}));
+  }
+  return s.artistList;
+}
+window.RotationSample = {build: buildSample, random: randomListener};
 readSample().catch(() => document.documentElement.classList.add('no-demo'));   // no sample on the site: hide its buttons
 
 function loadScript(src) {
@@ -108,16 +223,16 @@ const drop = $('drop');
 ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
 
-// ---------- "Try the sample market" buttons ----------
+// ---------- "Random listener" buttons: a new made-up listener over the sample's artists, each press ----------
 async function loadDemo() {
   try {
-    status('Building the sample market…');
+    status('Making up a new listener…');
     await new Promise(r => setTimeout(r, 30));
-    const {market, files, label} = await buildSample();
+    const {market, files, label, profile} = await randomListener();
     window.Ticker.load(market, files, label);
     $('own-reset').hidden = window.Ticker.siteMarket === false;   // nothing else to go back to
-    status(`Done: ${market.artists.length} artists. The listening is made up.`);
-    setTimeout(() => { const d = $('own-dlg'); if (d && d.open) d.close(); }, 1200);
+    status(`Your listener: ${profile}. Press again to meet someone else.`);
+    setTimeout(() => { const d = $('own-dlg'); if (d && d.open) d.close(); }, 2600);
   } catch (e) { status(`Couldn't load the sample: ${e.message}`); }
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-demo]')) { const d = $('own-dlg'); if (d && !d.open && d.showModal) d.showModal(); loadDemo(); } });

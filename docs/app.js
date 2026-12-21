@@ -1530,7 +1530,7 @@ function drawWorld() {
   const missing = M.artists.filter(a => !a.country).length;
   $('world-note').innerHTML = (pairs.length ? `A pair is how many hours you spend with the first region for every hour with ${esc(MUSIC() ? base.city : base.ticker)}, with its 30-day change. ` : '') +
     (missing ? `${missing} ${missing === 1 ? 'artist has' : 'artists have'} no home country yet. ` : '') +
-    (M.regions.length < 5 ? 'This market is mostly one or two regions. <button class="link" data-demo>Try the sample market</button> for a fuller map.' : '');
+    (M.regions.length < 5 ? 'This market is mostly one or two regions. <button class="link" data-demo>Try a random listener</button> for a fuller map.' : '');
 }
 $('map').addEventListener('click', e => { const r = e.target.closest('rect.on'); if (r) openTicker(r.dataset.t); });
 $('map').addEventListener('keydown', e => { const r = e.target.closest('rect.on'); if (r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openTicker(r.dataset.t); } });
