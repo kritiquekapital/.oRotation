@@ -11,13 +11,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;800&family=Bebas+Neue&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,500&family=Geist:wght@400;500;700&family=Share+Tech+Mono&family=Special+Elite&family=Unbounded:wght@500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<!-- Umami analytics: paste your Umami tracking script tag here. Then add its host (for example
-     https://cloud.umami.is, or your own Umami address) to script-src AND connect-src in the
-     Content-Security-Policy line above, or the browser will block it. -->
+
 </head>
 <body>
 <header class="top">
-  <button class="icon" id="left-toggle" aria-label="Show or hide the watchlist" aria-controls="left" title="Watchlist">☰</button>
+  <button class="icon" id="left-toggle" aria-label="Open the menu" aria-controls="side-menu" aria-expanded="false" title="Menu">☰</button>
   <h1>.oRotation</h1>
   <label class="search">
     <span class="sr">Search an artist, ticker or genre</span>
@@ -84,13 +82,30 @@
         <button data-d="30">1M</button><button data-d="91">3M</button><button data-d="182">6M</button><button data-d="365">1Y</button><button data-d="0">All</button>
       </div>
       <button id="cmp" class="ghost" hidden aria-pressed="false"></button>
-      <button id="replay" class="ghost" aria-pressed="false" title="Play the history day by day">▶ Replay</button>
+      <span class="replay-group"><button id="replay" class="ghost" aria-pressed="false" title="Play the range you have selected, day by day">▶ Replay</button><button id="speed" class="ghost" title="Replay speed">1×</button></span>
+      <button id="split" class="ghost" aria-pressed="false" title="Duplicate the chart and show two side by side">◫ Split</button>
+      <span class="ov-wrap"><button id="ov-add" class="ghost" aria-expanded="false" aria-controls="ov-pop" title="Add more tickers to this chart">+ Overlay</button>
+        <div class="ov-pop" id="ov-pop" hidden>
+          <label><span class="sr">Add a ticker to this chart</span><input id="ov-q" type="search" list="ticker-list" placeholder="Add a ticker, artist or genre" autocomplete="off"></label>
+          <div class="ov-sug" id="ov-sug"></div>
+          <p class="meta" id="ov-note"></p>
+        </div>
+      </span>
       <button id="card-open" class="ghost" title="Save a trading card picture of this ticker">Card</button>
       <span class="hint">Drag to zoom · double-click to reset</span>
     </div>
     <div class="chart-box" id="chart-box">
-      <canvas id="chart" aria-label="Price chart. Drag across it to zoom into a period."></canvas>
-      <div class="legend-line" id="tip"></div>
+      <div class="pane" data-pane="0">
+        <canvas id="chart" aria-label="Price chart. Drag across it to zoom into a period."></canvas>
+        <div class="legend-line" id="tip"></div>
+        <div class="chips" id="chips-0"></div>
+      </div>
+      <div class="pane" data-pane="1" hidden>
+        <canvas id="chart2" aria-label="Second price chart. Drag across it to zoom into a period."></canvas>
+        <div class="legend-line" id="tip2"></div>
+        <div class="chips" id="chips-1"></div>
+        <button class="pane-x" title="Close this chart" aria-label="Close the second chart">✕</button>
+      </div>
     </div>
     <canvas id="brush" aria-label="Range slider over the full history"></canvas>
       </div>
@@ -202,6 +217,26 @@
   <button class="np-up" id="np-up" hidden></button>
 </footer>
 <div class="backdrop" id="backdrop" hidden></div>
+<div class="menu-bg" id="menu-bg" hidden></div>
+<nav class="side-menu" id="side-menu" aria-label="Menu" hidden>
+  <div class="dlg-head"><h2>.oRotation</h2><button class="icon" id="menu-close" aria-label="Close the menu">✕</button></div>
+  <h3>View</h3>
+  <label class="switch"><input type="checkbox" id="m-wl"><span>Watchlist</span></label>
+  <label class="switch"><input type="checkbox" id="m-split"><span>Two charts side by side</span></label>
+  <button class="mi" id="m-ov">+ Add an overlay to the chart</button>
+  <h3>Mode</h3>
+  <div class="mode seg" role="group" aria-label="Mode"><button data-set-mode="trader" aria-pressed="true">Trader</button><button data-set-mode="music" aria-pressed="false">Music</button></div>
+  <label class="mi-row" id="m-skin-row" hidden><span>Theme</span>
+    <select id="m-skin"><option value="vinyl">Vinyl</option><option value="club">Club</option><option value="booth">Booth</option><option value="darkroom">Darkroom</option><option value="print">Print</option><option value="cassette">Cassette</option><option value="radio">Radio</option><option value="seasons">Seasons</option></select>
+  </label>
+  <h3>Layout</h3>
+  <div class="presets"><button data-preset="trading">Trading</button><button data-preset="chart">Chart focus</button><button data-preset="research">Research</button><button data-preset="all">Everything</button></div>
+  <h3>More</h3>
+  <button class="mi" id="m-recap">Year in review</button>
+  <button class="mi" id="m-own">Use my data</button>
+  <a class="mi" href="how.html">How it's built</a>
+  <p class="meta">Press / to search. Drag across a chart to zoom, double-click to reset. Replay plays whatever range is showing.</p>
+</nav>
 
 <dialog id="own-dlg" aria-labelledby="own-title">
   <div class="dlg-head"><h2 id="own-title">Use your own listening</h2><button class="icon" id="own-close" aria-label="Close">✕</button></div>
