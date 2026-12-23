@@ -71,6 +71,7 @@ function build(plays, opts = {}) {
   let firstDay = Infinity;
   const first = {};
   for (const a of names) { first[a] = Math.min(...[...per.get(a)].filter(([, c]) => c[0] > 0).map(([d]) => d)); firstDay = Math.min(firstDay, first[a]); }
+  warmUntil = isFinite(firstDay) ? iso(firstDay + 90) : '';
   const N = lastDay - firstDay + 1;
   const economy = new Float64Array(N);
   for (const a of names) for (const [d, c] of per.get(a)) if (d >= first[a] && d <= lastDay) economy[d - firstDay] += c[1];
@@ -92,7 +93,9 @@ function build(plays, opts = {}) {
     }
     const pre = arr => { const p = new Float64Array(n + 1); for (let i = 0; i < n; i++) p[i + 1] = p[i] + arr[i]; return p; };
     const pv = new Float64Array(n); for (let i = 0; i < n; i++) pv[i] = price[i] * vol[i];
-    const P = {vol: pre(vol), min: pre(min), st: pre(st), sk: pre(sk), pv: pre(pv), min2: pre(min.map(x => x * x))};
+    const P = {vol: pre(vol), min: pre(min), st: pre(st), sk: pre(sk), pv: pre(pv)};
+    const m7 = new Float64Array(n); for (let i = 0; i < n; i++) m7[i] = P.min[i + 1] - P.min[Math.max(0, i - 6)];   // minutes over the last 7 days
+    P.m7 = pre(m7); P.m72 = pre(m7.map(x => x * x));
     const sum = (k, i, w) => P[k][i + 1] - P[k][Math.max(0, i - w + 1)];
     // listening weeks (Monday-based) in each 90-day window
     const weekOf = i => Math.floor((d0 + i + 3) / 7);   // day 0 (1970-01-01) was a Thursday
@@ -103,18 +106,22 @@ function build(plays, opts = {}) {
       const out = i - 90; if (out >= 0 && vol[out] > 0) { const w = weekOf(out); wcount.set(w, wcount.get(w) - 1); if (!wcount.get(w)) weeks--; }
       const v30 = sum('vol', i, 30), v90 = sum('vol', i, 90);
       const vwap30 = v30 ? sum('pv', i, 30) / v30 : null, vwap90 = v90 ? sum('pv', i, 90) / v90 : null;
-      const lag = i >= 30 ? price[i - 30] : null;
-      const ret30 = lag != null && lag >= 0.5 ? price[i] / lag - 1 : null;
-      const w90 = Math.min(90, i + 1), m90 = sum('min', i, 90), mean = m90 / w90;
-      const sd = Math.sqrt(Math.max(0, sum('min2', i, 90) / w90 - mean * mean));
-      const vola = mean ? sd / mean : null;
+      // returns need at least 0.1 min a day back then; volatility is week to week (same as scripts/metrics.sql)
+      const lag = i >= 30 ? price[i - 30] : null, lag90 = i >= 90 ? price[i - 90] : null;
+      const ret30 = lag != null && lag >= 0.1 ? price[i] / lag - 1 : null;
+      const ret90 = lag90 != null && lag90 >= 0.1 ? price[i] / lag90 - 1 : null;
+      const w90 = Math.min(90, i + 1), m90 = sum('min', i, 90), mean7 = sum('m7', i, 90) / w90;
+      const sd = Math.sqrt(Math.max(0, sum('m72', i, 90) / w90 - mean7 * mean7));
+      const vola = mean7 ? sd / mean7 : null;
       const gi = d0 + i - firstDay, eco90 = ecoPre[gi + 1] - ecoPre[Math.max(gi - 89, d0 - firstDay)];
       const share = eco90 ? m90 / eco90 : null;
       const s30 = sum('st', i, 30), si = s30 >= 10 ? sum('sk', i, 30) / s30 : null;
-      ratio.push(vwap90 ? heat[i] / vwap90 : null);   // fiery: a binge, the 7-day line at 2x the 90-day VWAP
-      const fiery = i >= 4 && ratio.slice(-5).every(x => x != null && x >= 2);
-      const tier = v90 === 0 && i + 1 > 90 ? 'delisted' : m90 >= 60 && weeks >= 3 ? 'listed' : 'otc';
-      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90, heat[i]]);
+      // fiery: a real binge, the 7-day line at 3x the 90-day VWAP and 5+ minutes a day, 5 days running
+      ratio.push(vwap90 && heat[i] >= 5 ? heat[i] / vwap90 : 0);
+      const fiery = i >= 4 && ratio.slice(-5).every(x => x >= 3);
+      // listed: 0.4% of your last 90 days of listening over 3+ weeks; delisted: no plays in 90 days
+      const tier = v90 === 0 && i + 1 > 90 ? 'delisted' : eco90 && m90 >= 0.004 * eco90 && weeks >= 3 ? 'listed' : 'otc';
+      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90, heat[i], ret90]);
     }
     rowsBy[a] = rows;
   }
@@ -139,7 +146,7 @@ function build(plays, opts = {}) {
       index_weight: r3(genreTotal[genres[a]] ? m90Last(a) / genreTotal[genres[a]] : null, 4),
       latest: {price: r3(last[1]), volume: last[2], vwap_30: r3(last[3]), short_interest_30: r3(last[5]),
                tier: last[6], fiery: last[7], return_30: r3(last[8]), volatility_90: r3(last[9]), market_share_90: r3(last[10], 4),
-               heat: r3(last[12]), days: rows.reduce((k, x) => k + (x[2] > 0 ? 1 : 0), 0)},
+               heat: r3(last[12]), return_90: r3(last[13]), days: rows.reduce((k, x) => k + (x[2] > 0 ? 1 : 0), 0)},
     };
     if (opts.images && opts.images[a]) art.image = opts.images[a];
     const cc = (opts.countries || {})[a];
@@ -243,20 +250,28 @@ function build(plays, opts = {}) {
 
 // ---------- news (same rules as scripts/news.py) ----------
 const gap = (a, b) => dayNum(b) - dayNum(a);
+let warmUntil = '';   // the market's first day + 90, set by build()
 function artistNews(a, rows, releases = []) {
   const t = a.ticker, out = [], add = (day, kind, text) => out.push({day, ticker: t, kind, text});
-  add(rows[0][0], 'ipo', `${a.name} (${t}) starts trading` + (rows[0][6] === 'otc' ? ' on the penny-stock board' : ''));
+  // same rules as scripts/news.py: trading starts on the 5th listening day, board moves wait for a full
+  // 90-day window and come 90+ days apart, and only regulars (10+ days, once listed) make news leaving
   let runMax = 0, lastAth = null, lastMove = null, lastPlay = rows[0][0], siHigh = false;
+  let heard = 0, wasListed = false, lastBoard = null;
+  const warm = warmUntil;
   rows.forEach(([day, price, vol, , , si, tier, fiery], i) => {
+    if (vol && ++heard === 5) add(day, 'ipo', `${a.name} (${t}) starts trading after 5 days in your rotation` + (tier === 'otc' ? ' on the penny-stock board' : ''));
+    if (tier === 'listed') wasListed = true;
     if (i) {
       const prev = rows[i - 1];
       if (prev[6] !== tier) {
-        if (tier === 'listed' && prev[6] === 'otc') add(day, 'uplist', `${t} uplists to the main board after 60+ minutes in 90 days`);
-        else if (tier === 'otc' && prev[6] === 'listed') add(day, 'downlist', `${t} slips back to the penny-stock board`);
-        else if (tier === 'delisted') add(day, 'delist', `${t} is delisted after 90 days without a play`);
-        else if (prev[6] === 'delisted') add(day, 'relist', `${t} relists after ${gap(lastPlay, day)} days away`);
+        const quiet = day < warm || (lastBoard != null && gap(lastBoard, day) < 90);
+        if (tier === 'otc' && prev[6] === 'listed' && !quiet && lastBoard != null) { add(day, 'downlist', `${t} slips back to the penny-stock board`); lastBoard = day; }
+        else if (tier === 'delisted' && wasListed && heard >= 10) add(day, 'delist', `${t} is delisted after 90 days without a play`);
+        else if (prev[6] === 'delisted' && wasListed && heard >= 10) add(day, 'relist', `${t} relists after ${gap(lastPlay, day)} days away`);
       }
-      if (fiery && !prev[7]) add(day, 'fiery', `${t} enters a fiery run: 5 straight days at twice its 90-day VWAP or more`);
+      if (i >= 7 && tier === 'listed' && rows[i - 7][6] === 'otc' && rows.slice(i - 6, i + 1).every(r => r[6] === 'listed')
+          && day >= warm && (lastBoard == null || gap(lastBoard, day) >= 90)) { add(day, 'uplist', `${t} uplists to the main board: a steady share of your listening`); lastBoard = day; }
+      if (fiery && !prev[7]) add(day, 'fiery', `${t} enters a fiery run: a binge at 3x its 90-day VWAP`);
       if (i >= 7 && tier === 'listed' && Math.min(price, rows[i - 7][1]) >= 2 && (lastMove == null || gap(lastMove, day) >= 60)) {
         const r7 = price / rows[i - 7][1] - 1;
         if (r7 >= 1.5) { add(day, 'move', `${t} up ${Math.round(r7 * 100)}% this week`); lastMove = day; }

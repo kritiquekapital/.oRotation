@@ -8,27 +8,42 @@ def _d(s):
 def _gap(a, b):
     return (_d(b) - _d(a)).days
 
+WARMUP_UNTIL = ""   # build.py sets this to the market's first day + 90: board moves need a full 90-day window
+
+
 def artist_news(a, rows, releases):
     """a: artist dict; rows: [day, price, volume, vwap_30, minutes, si30, tier, fiery]; releases: [(day, title, type)]."""
     t, out = a["ticker"], []
     add = lambda day, kind, text: out.append({"day": day, "ticker": t, "kind": kind, "text": text})
-    first = rows[0]
-    add(first[0], "ipo", f"{a['name']} ({t}) starts trading" + (" on the penny-stock board" if first[6] == "otc" else ""))
-    run_max, last_ath, last_move, last_play, si_high = 0, None, None, first[0], False
+    # An artist "starts trading" on its 5th listening day, so one-off plays don't fill the feed.
+    run_max, last_ath, last_move, last_play, si_high = 0, None, None, rows[0][0], False
+    days_heard, was_listed, last_board = 0, False, None   # board moves make news at most once in 60 days
     for i, (day, price, vol, vwap, mins, si, tier, fiery) in enumerate(rows):
+        if vol:
+            days_heard += 1
+            if days_heard == 5:
+                add(day, "ipo", f"{a['name']} ({t}) starts trading after 5 days in your rotation" + (" on the penny-stock board" if tier == "otc" else ""))
+        if tier == "listed":
+            was_listed = True
         if i:
             prev = rows[i - 1]
             if prev[6] != tier:
-                if tier == "listed" and prev[6] == "otc":
-                    add(day, "uplist", f"{t} uplists to the main board after 60+ minutes in 90 days")
-                elif tier == "otc" and prev[6] == "listed":
-                    add(day, "downlist", f"{t} slips back to the penny-stock board")
-                elif tier == "delisted":
+                # board moves: the first move up makes news, after that only moves 90+ days apart
+                quiet = day < WARMUP_UNTIL or (last_board is not None and _gap(last_board, day) < 90)
+                if False:
+                    pass
+                elif tier == "otc" and prev[6] == "listed" and not quiet and last_board is not None:
+                    add(day, "downlist", f"{t} slips back to the penny-stock board"); last_board = day
+                elif tier == "delisted" and was_listed and days_heard >= 10:   # only real regulars make news leaving
                     add(day, "delist", f"{t} is delisted after 90 days without a play")
-                elif prev[6] == "delisted":
+                elif prev[6] == "delisted" and was_listed and days_heard >= 10:
                     add(day, "relist", f"{t} relists after {_gap(last_play, day)} days away")
+            # uplist: news once it has held the main board for 7 days straight
+            if i >= 7 and tier == "listed" and rows[i - 7][6] == "otc" and all(r[6] == "listed" for r in rows[i - 6:i + 1]) \
+                    and day >= WARMUP_UNTIL and (last_board is None or _gap(last_board, day) >= 90):
+                add(day, "uplist", f"{t} uplists to the main board: a steady share of your listening"); last_board = day
             if fiery and not prev[7]:
-                add(day, "fiery", f"{t} enters a fiery run: 5 straight days at twice its 90-day VWAP or more")
+                add(day, "fiery", f"{t} enters a fiery run: a binge at 3x its 90-day VWAP")
             # weekly move, listed artists only, at most one headline a month
             if i >= 7 and tier == "listed" and min(price, rows[i - 7][1]) >= 2 and (last_move is None or _gap(last_move, day) >= 60):
                 r7 = price / rows[i - 7][1] - 1

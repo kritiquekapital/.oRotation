@@ -239,7 +239,8 @@ async function openTicker(ticker) {
     [w('Biggest holding', 'Biggest holding'), a.members.length ? `<button class="link" data-t="${esc(a.members[0])}">${esc(nameOf(M.byTicker[a.members[0]]))}</button><small>${(a.weights[0] * 100).toFixed(1)}%</small>` : '–']] : [];
   $('stats').innerHTML = kv(isIdx ? [...common, ...etfRows, [w('Top holding (by price)', 'Most played'), leadBtn], [w('Members', 'Artists'), a.members.length]] : [
     ...common,
-    [w('Volatility (90D)', 'Mood swings (90D)'), num(L.volatility_90, 2)],
+    [w('Return (90D)', '90-day change'), `<span class="${cls(L.return_90)}">${pct(L.return_90)}</span>`],
+    [w('Volatility (90D, weekly)', 'Mood swings (week to week)'), num(L.volatility_90, 2)],
     [w('Market share (90D)', 'Share of your listening (90D)'), L.market_share_90 == null ? '–' : (L.market_share_90 * 100).toFixed(1) + '%'],
     [w('Short interest (skips)', 'Skip rate (30D)'), L.short_interest_30 == null ? '–' : (L.short_interest_30 * 100).toFixed(0) + '%'],
     [w(`Alpha vs $${a.index} (30D)`, `vs ${a.genre} (30D)`), `<span class="${cls(L.alpha_30)}">${pct(L.alpha_30)}</span>`],

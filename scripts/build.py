@@ -148,13 +148,15 @@ for artist, track, n in con.execute("""SELECT artist, track, COUNT(*) FROM plays
     if len(top_tracks.setdefault(artist, [])) < 5:
         top_tracks[artist].append([track, n])
 countries = regions.load_countries(ROOT)
+first_day = con.execute("SELECT MIN(day) FROM artist_day").fetchone()[0]
+news.WARMUP_UNTIL = str(first_day + timedelta(days=90)) if first_day else ""
 calendar = []
 for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'Untagged')
                                   FROM metrics m LEFT JOIN artist_info i USING (artist) ORDER BY 1""").fetchall():
     ticker = ticker_of.get(name) or auto_ticker(name)
     rows = con.execute("""
         SELECT strftime(day, '%Y-%m-%d'), price, volume, vwap_30, minutes, short_interest_30, tier, fiery,
-               return_30, volatility_90, market_share_90, heat
+               return_30, volatility_90, market_share_90, heat, return_90
         FROM metrics WHERE artist = ? ORDER BY day""", [name]).fetchall()
     last = rows[-1]
     a = {
@@ -163,7 +165,7 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         "latest": {"price": r(last[1]), "volume": last[2], "vwap_30": r(last[3]),
                    "short_interest_30": r(last[5]), "tier": last[6], "fiery": bool(last[7]),
                    "return_30": r(last[8]), "volatility_90": r(last[9]), "market_share_90": r(last[10], 4),
-                   "heat": r(last[11]), "days": sum(1 for x in rows if x[2])},
+                   "heat": r(last[11]), "return_90": r(last[12]), "days": sum(1 for x in rows if x[2])},
     }
     if name in images:
         a["image"] = images[name]

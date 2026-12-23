@@ -91,28 +91,36 @@ WITH RECURSIVE ema AS (
 )
 SELECT artist, rn, day, volume, minutes, starts, skips,
        0.5 * e30 + 0.3 * e60 + 0.2 * e90 AS price, e7 AS heat
-FROM ema;</code></pre></section><section id="s4"><h2>Every other metric</h2><p>These are window functions: each row looks back over the 30 or 90 days before it. VWAP is price weighted by plays. The 30-day return is left empty when the old price is under 0.5, so a near-zero start doesn&#x27;t print a 10,000% gain. Volatility is how much daily minutes swing compared with their average. Market share is your minutes on an artist over all your minutes. Short interest is skips over starts, once there are 10 starts. The listing tiers and fiery runs (price at least twice the 90-day VWAP for 5 days running) come last.</p><pre><code><span class="c">-- 4. The other metrics, all window functions over the price table.</span>
+FROM ema;</code></pre></section><section id="s4"><h2>Every other metric</h2><p>These are window functions: each row looks back over the 30 or 90 days before it. VWAP is price weighted by plays. The 30 and 90-day returns are left empty when the old price is under 0.1 minutes a day, so a near-zero start doesn&#x27;t print a 10,000% gain. Volatility is how much your week-to-week minutes swing compared with their average: under 1 is a steady fan, 2 and up comes in binges. Market share is your minutes on an artist over all your minutes. Short interest is skips over starts, once there are 10 starts. Listing tiers scale with how much you listen: an artist is listed once it has 0.4% of your last 90 days of listening, spread over 3 or more weeks. A fiery run is a real binge: heat at least 3 times the 90-day VWAP and at least 5 minutes a day, 5 days running.</p><pre><code><span class="c">-- 4. The other metrics, all window functions over the price table.</span>
 CREATE OR REPLACE TABLE metrics AS
 WITH economy AS (
     SELECT day, SUM(minutes) AS total_minutes FROM artist_day GROUP BY day
+),
+pm AS (   <span class="c">-- minutes over the last 7 days, for weekly volatility</span>
+    SELECT p.*, SUM(p.minutes) OVER (PARTITION BY p.artist ORDER BY p.day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS minutes_7
+    FROM prices p
 ),
 w AS (
     SELECT p.*,
         <span class="c">-- VWAP (30-day): price weighted by volume</span>
         SUM(p.price * p.volume) OVER m30 / NULLIF(SUM(p.volume) OVER m30, 0)        AS vwap_30,
         SUM(p.price * p.volume) OVER m90 / NULLIF(SUM(p.volume) OVER m90, 0)        AS vwap_90,
-        <span class="c">-- 30-day return (left empty when the old price is under 0.5 min/day, so penny stocks don&#x27;t show 10,000% moves)</span>
-        CASE WHEN LAG(p.price, 30) OVER byday &gt;= 0.5
+        <span class="c">-- 30 and 90-day returns (left empty when the old price is under 0.1 min a day, so a first play</span>
+        <span class="c">-- doesn&#x27;t show a 10,000% move)</span>
+        CASE WHEN LAG(p.price, 30) OVER byday &gt;= 0.1
              THEN p.price / LAG(p.price, 30) OVER byday - 1 END                     AS return_30,
-        <span class="c">-- Volatility: coefficient of variation of daily minutes over 90 days (lower = steadier fan)</span>
-        STDDEV_POP(p.minutes) OVER m90 / NULLIF(AVG(p.minutes) OVER m90, 0)          AS volatility_90,
+        CASE WHEN LAG(p.price, 90) OVER byday &gt;= 0.1
+             THEN p.price / LAG(p.price, 90) OVER byday - 1 END                     AS return_90,
+        <span class="c">-- Volatility: how much your week-to-week listening swings over 90 days (coefficient of variation</span>
+        <span class="c">-- of 7-day minutes). Under 1 is a steady fan; 2 and up comes in binges.</span>
+        STDDEV_POP(p.minutes_7) OVER m90 / NULLIF(AVG(p.minutes_7) OVER m90, 0)      AS volatility_90,
         SUM(p.minutes) OVER m90                                                      AS minutes_90,
         <span class="c">-- Short interest: share of track starts you skipped over 30 days (needs 10+ starts to count)</span>
         CASE WHEN SUM(p.starts) OVER m30 &gt;= 10
              THEN SUM(p.skips) OVER m30 / SUM(p.starts) OVER m30 END                AS short_interest_30,
         SUM(p.volume)  OVER m90                                                      AS plays_90,
         SUM(e.total_minutes) OVER m90                                                AS economy_90
-    FROM prices p JOIN economy e USING (day)
+    FROM pm p JOIN economy e USING (day)
     WINDOW byday AS (PARTITION BY p.artist ORDER BY p.day),
            m30   AS (PARTITION BY p.artist ORDER BY p.day ROWS BETWEEN 29 PRECEDING AND CURRENT ROW),
            m90   AS (PARTITION BY p.artist ORDER BY p.day ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
@@ -124,15 +132,18 @@ weeks AS (
       ON a.artist = b.artist AND b.day BETWEEN a.day - 89 AND a.day AND b.volume &gt; 0
     GROUP BY a.artist, a.day
 )
-SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.vwap_30, w.return_30, w.volatility_90,
+SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.vwap_30, w.return_30, w.return_90, w.volatility_90,
        w.minutes_90 / NULLIF(w.economy_90, 0) AS market_share_90,
        w.minutes_90, w.plays_90, COALESCE(k.weeks_90, 0) AS weeks_90, w.short_interest_30,
-       <span class="c">-- Fiery run: heat (the 7-day line) at least 2x the 90-day VWAP for 5 days in a row: a binge</span>
-       MIN(w.heat / NULLIF(w.vwap_90, 0)) OVER (PARTITION BY w.artist ORDER BY w.day
-           ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) &gt;= 2 AS fiery,
+       <span class="c">-- Fiery run: a real binge. Heat (the 7-day line) at least 3x the 90-day VWAP and at least</span>
+       <span class="c">-- 5 minutes a day, 5 days in a row.</span>
+       MIN(LEAST(w.heat / NULLIF(w.vwap_90, 0), CASE WHEN w.heat &gt;= 5 THEN 99 ELSE 0 END))
+           OVER (PARTITION BY w.artist ORDER BY w.day ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) &gt;= 3 AS fiery,
+       <span class="c">-- Listing tiers scale with how much you listen: listed = at least 0.4% of your last 90 days</span>
+       <span class="c">-- of listening, spread over 3+ weeks. Delisted = no plays in 90 days. Everything else trades OTC.</span>
        CASE
-           WHEN w.plays_90 = 0 AND w.rn &gt; 90                     THEN &#x27;delisted&#x27;
-           WHEN w.minutes_90 &gt;= 60 AND COALESCE(k.weeks_90, 0) &gt;= 3 THEN &#x27;listed&#x27;
+           WHEN w.plays_90 = 0 AND w.rn &gt; 90 THEN &#x27;delisted&#x27;
+           WHEN w.minutes_90 &gt;= 0.004 * w.economy_90 AND COALESCE(k.weeks_90, 0) &gt;= 3 THEN &#x27;listed&#x27;
            ELSE &#x27;otc&#x27;
        END AS tier
 FROM w LEFT JOIN weeks k USING (artist, day);</code></pre></section><section id="s5"><h2>Co-listening network</h2><p>Two artists are connected each time you play them back to back, less than 30 minutes apart. The count becomes the line&#x27;s weight in the Network tab.</p><pre><code><span class="c">-- 5. Co-listening edges for the node view: two artists played back to back, under 30 minutes apart.</span>
