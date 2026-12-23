@@ -70,7 +70,7 @@ SELECT c.artist, c.day,
        COALESCE(s.starts, 0)  AS starts,
        COALESCE(s.skips, 0)   AS skips,
        ROW_NUMBER() OVER (PARTITION BY c.artist ORDER BY c.day) AS rn
-FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);</code></pre></section><section id="s3"><h2>Price</h2><p>Price has two parts, so it rewards both kinds of fan. Minutes rewards loading up on an artist: your listening pace as a 30-day figure, so 1 minute a day reads as 30. The pace is 70% a blend of exponential moving averages (EMAs) of minutes a day (half the 30-day, three tenths the 60-day, a fifth the 90-day) and 30% the 365-day EMA, so an artist you play all year keeps a floor between binges. Days heard rewards showing up often: 1 for every day you played the artist in the last 365 days. Then two adjustments of up to 20% each way: song depth (one song on repeat counts less than 30 or more different songs, on a log scale) and skips (no skips adds 20%, a 25% skip rate is even, 50% or more takes 20% off, over 90 days once there are 10 starts). Heat is the same formula with the fast 7-day EMA, a faint line that still shows each binge. An EMA depends on yesterday, so it&#x27;s written as a recursive query that walks forward one day at a time.</p><pre><code><span class="c">-- 3. price: two parts that reward two kinds of fan, then two small adjustments.</span>
+FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);</code></pre></section><section id="s3"><h2>Price</h2><p>Price has two parts, so it rewards both kinds of fan. Minutes rewards loading up on an artist: your listening pace as a 30-day figure, so 1 minute a day reads as 30. The pace is 70% a blend of exponential moving averages (EMAs) of minutes a day (half the 30-day, three tenths the 60-day, a fifth the 90-day) and 30% the 365-day EMA, so an artist you play all year keeps a floor between binges. Days heard rewards showing up often: 1 for every day you played the artist in the last 365 days. Then two adjustments of up to 20% each way: song depth (one song on repeat counts less than 30 or more different songs, on a log scale) and skips (no skips adds 20%, a 25% skip rate is even, 50% or more takes 20% off, over 90 days once there are 10 starts). Last, a sector mood moves every tagged artist by 0.875 to 1.25 times: how much you&#x27;re playing the rest of its genre this week against usual, so a country day lifts all country artists and a genre you stop playing slides together. Heat is the same formula with the fast 7-day EMA, a faint line that still shows each binge. An EMA depends on yesterday, so it&#x27;s written as a recursive query that walks forward one day at a time.</p><pre><code><span class="c">-- 3. price: two parts that reward two kinds of fan, then two small adjustments.</span>
 <span class="c">--    Minutes (loading up on an artist): your listening pace as a 30-day figure, so 1 minute a day reads</span>
 <span class="c">--      as 30. The pace is 70% a blend of 30, 60 and 90-day exponential moving averages of daily minutes</span>
 <span class="c">--      (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)) and 30% the 365-day EMA, so an</span>
@@ -107,22 +107,57 @@ SELECT a.artist, a.day, COUNT(DISTINCT s.track) AS songs_365
 FROM artist_day a JOIN sd s ON s.artist = a.artist AND s.day BETWEEN a.day - 364 AND a.day
 GROUP BY 1, 2;
 
+<span class="c">-- Sector mood: how much you&#x27;re playing each genre lately (7-day EMA) against its usual (90-day EMA),</span>
+<span class="c">-- leaving the artist itself out. On a country day every country artist gets a lift; when a whole genre</span>
+<span class="c">-- goes unplayed, all of it slides, even the artists you didn&#x27;t touch. Untagged artists have no sector.</span>
+CREATE OR REPLACE TABLE genre_series AS
+WITH g AS (
+    SELECT a.day, i.genre, SUM(a.minutes) AS minutes
+    FROM artist_day a JOIN artist_info i USING (artist)
+    WHERE COALESCE(i.genre, &#x27;&#x27;) NOT IN (&#x27;&#x27;, &#x27;Untagged&#x27;)
+    GROUP BY 1, 2
+),
+cal AS (
+    SELECT x.genre, CAST(d.d AS DATE) AS day
+    FROM (SELECT DISTINCT genre FROM g) x,
+         generate_series((SELECT MIN(day) FROM artist_day), (SELECT MAX(day) FROM artist_day), INTERVAL 1 DAY) AS d(d)
+)
+SELECT c.genre, c.day, COALESCE(g.minutes, 0) AS minutes, ROW_NUMBER() OVER (PARTITION BY c.genre ORDER BY c.day) AS rn
+FROM cal c LEFT JOIN g USING (genre, day);
+
+CREATE OR REPLACE TABLE genre_mood AS
+WITH RECURSIVE r AS (
+    SELECT genre, rn, day, 0.25 * minutes AS g7, minutes * 2 / 91.0 AS g90 FROM genre_series WHERE rn = 1
+    UNION ALL
+    SELECT s.genre, s.rn, s.day, 0.25 * s.minutes + 0.75 * r.g7, s.minutes * 2 / 91.0 + r.g90 * 89 / 91.0
+    FROM genre_series s JOIN r ON s.genre = r.genre AND s.rn = r.rn + 1
+)
+SELECT genre, day, g7, g90 FROM r;
+
 CREATE OR REPLACE TABLE prices AS
 WITH win AS (
     SELECT e.*, COALESCE(d.songs_365, 0) AS songs_365,
+           <span class="c">-- sector multiplier: 1 + 0.25 x (mood - 1), mood held between 0.5 and 2, so 0.875 to 1.25;</span>
+           <span class="c">-- left at 1 until the rest of the genre averages a minute a day</span>
+           CASE WHEN gm.g90 - e.e90 &gt;= 1
+                THEN 1 + 0.25 * (LEAST(2.0, GREATEST(0.5, (gm.g7 - e.e7) / (gm.g90 - e.e90))) - 1)
+                ELSE 1 END AS sector,
            SUM(CASE WHEN e.volume &gt; 0 THEN 1 ELSE 0 END) OVER y365 AS days_365,
            SUM(e.starts) OVER y90 AS starts_90, SUM(e.skips) OVER y90 AS skips_90
     FROM ema e LEFT JOIN song_depth d USING (artist, day)
+         LEFT JOIN artist_info i ON i.artist = e.artist
+         LEFT JOIN genre_mood gm ON gm.genre = i.genre AND gm.day = e.day
     WINDOW y365 AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 364 PRECEDING AND CURRENT ROW),
            y90  AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
 ),
 adj AS (
     SELECT *,
            (0.8 + 0.4 * LEAST(1.0, LN(GREATEST(songs_365, 1)) / LN(30)))
-         * (CASE WHEN starts_90 &gt;= 10 THEN LEAST(1.2, GREATEST(0.8, 1.2 - 0.8 * skips_90 / starts_90)) ELSE 1.0 END) AS k
+         * (CASE WHEN starts_90 &gt;= 10 THEN LEAST(1.2, GREATEST(0.8, 1.2 - 0.8 * skips_90 / starts_90)) ELSE 1.0 END)
+         * sector AS k
     FROM win
 )
-SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365,
+SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365, sector,
        (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
        (30 * e7 + days_365) * k AS heat,
        30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,
@@ -229,7 +264,7 @@ CREATE OR REPLACE TABLE index_weights AS
 WITH last AS (SELECT MAX(day) AS day FROM metrics)
 SELECT m.artist, COALESCE(i.genre, &#x27;Untagged&#x27;) AS genre,
        m.minutes_90 / NULLIF(SUM(m.minutes_90) OVER (PARTITION BY COALESCE(i.genre, &#x27;Untagged&#x27;)), 0) AS weight
-FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</code></pre></section><section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into nine regional exchanges. A regional index adds up its members' prices like a genre index, but every region shares one scale where 1,000 = your whole market's average, so its level shows how big the region is as well as which way it's moving. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors' own data.</p><pre><code>def region_indexes(artists, rows_by_name, days, rnd):
+FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</code></pre></section><section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into fourteen regional exchanges. A regional index adds up its members' prices like a genre index, but every region shares one scale where 1,000 = your whole market's average, so its level shows how big the region is as well as which way it's moving. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors' own data.</p><pre><code>def region_indexes(artists, rows_by_name, days, rnd):
     <span class="c">&quot;&quot;&quot;artists: built artist dicts (with &#x27;country&#x27;); rows_by_name: name -&gt; [(day, price, volume, ...)];
     days: every day in the market. Each exchange is the sum of its members&#x27; prices on one shared scale,
     where 1,000 = your whole market&#x27;s average over every day with listening. So a region&#x27;s level shows

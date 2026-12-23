@@ -25,10 +25,15 @@ const REGIONS = {
   NYC: ['New York', 'North America', 'US CA'],
   SAO: ['São Paulo', 'Latin America & Caribbean', 'MX PR CO BR AR CL PE CU DO VE JM TT BB'],
   LDN: ['London', 'UK & Ireland', 'GB IE'],
-  PAR: ['Paris', 'Europe', 'FR BE DE ES IT NL SE NO DK FI IS PT PL RU UA CH AT GR CZ HU RO RS HR'],
+  PAR: ['Paris', 'Europe', 'FR BE DE ES IT NL PT PL UA CH AT GR CZ HU RO RS HR'],
+  STO: ['Stockholm', 'Nordics', 'SE NO DK FI IS'],
+  MOS: ['Moscow', 'Russia & Central Asia', 'RU BY KZ UZ KG TJ TM'],
   LOS: ['Lagos', 'Africa', 'NG GH ZA KE SN CI CM TZ UG CD AO ET ML ZW'],
   DXB: ['Dubai', 'Middle East & North Africa', 'EG LB SA AE MA DZ TN TR IL IR IQ JO SY KW QA'],
-  SEL: ['Seoul', 'East & Southeast Asia', 'KR JP CN TW HK PH TH ID VN MY SG MN'],
+  SEL: ['Seoul', 'Korea', 'KR'],
+  TYO: ['Tokyo', 'Japan', 'JP'],
+  HKG: ['Hong Kong', 'Greater China', 'CN TW HK MO MN'],
+  SGP: ['Singapore', 'Southeast Asia', 'PH TH ID VN MY SG KH MM LA'],
   BOM: ['Mumbai', 'South Asia', 'IN PK BD LK NP'],
   SYD: ['Sydney', 'Oceania', 'AU NZ'],
 };
@@ -77,7 +82,20 @@ function build(plays, opts = {}) {
   for (const a of names) for (const [d, c] of per.get(a)) if (d >= first[a] && d <= lastDay) economy[d - firstDay] += c[1];
   const ecoPre = new Float64Array(N + 1); for (let i = 0; i < N; i++) ecoPre[i + 1] = ecoPre[i] + economy[i];
 
-  const used = new Set(Object.values(opts.tickers || {}));
+  // sector mood (same as scripts/metrics.sql): each genre's 7-day EMA of minutes against its 90-day EMA,
+  // with the artist itself left out, moves every artist in it by 0.875x to 1.25x. Untagged has no sector.
+  const gMin = {};
+  for (const a of names) {
+    const g = genreOf[a]; if (!g || g === 'Untagged') continue;
+    const arr = gMin[g] = gMin[g] || new Float64Array(N);
+    for (const [d, c] of per.get(a)) if (d >= first[a] && d <= lastDay) arr[d - firstDay] += c[1];
+  }
+  const G7 = {}, G90 = {};
+  for (const [g, arr] of Object.entries(gMin)) {
+    const a7 = G7[g] = new Float64Array(N), a90 = G90[g] = new Float64Array(N); let x7 = 0, x90 = 0;
+    for (let i = 0; i < N; i++) { x7 = 0.25 * arr[i] + 0.75 * x7; x90 += (arr[i] - x90) * 2 / 91; a7[i] = x7; a90[i] = x90; }
+  }
+  const used = new Set([...Object.values(opts.tickers || {}), ...Object.keys(REGIONS), "MKT", "MISC", "OTHR"]);   // artists never take an exchange or index ticker
   const artists = [], files = {}, rowsBy = {};
   for (const a of names) {
     const d0 = first[a], n = lastDay - d0 + 1, m = per.get(a);
@@ -105,8 +123,10 @@ function build(plays, opts = {}) {
         songsN[i] = live; daysN[i] = H[i + 1] - H[Math.max(0, i - 364)];
         e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91; e365 += (min[i] - e365) * 2 / 366;
         const s90 = ST[i + 1] - ST[Math.max(0, i - 89)], k90 = SK[i + 1] - SK[Math.max(0, i - 89)];
+        const g = genreOf[a], gi = d0 + i - firstDay, rest90 = G90[g] ? G90[g][gi] - e90 : 0;
+        const sector = rest90 >= 1 ? 1 + 0.25 * (Math.min(2, Math.max(0.5, (G7[g][gi] - e7) / rest90)) - 1) : 1;
         const k = (0.8 + 0.4 * Math.min(1, Math.log(Math.max(1, live)) / Math.log(30)))
-                * (s90 >= 10 ? Math.min(1.2, Math.max(0.8, 1.2 - 0.8 * k90 / s90)) : 1);
+                * (s90 >= 10 ? Math.min(1.2, Math.max(0.8, 1.2 - 0.8 * k90 / s90)) : 1) * sector;
         part[i] = 30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365);
         price[i] = (part[i] + daysN[i]) * k;
         heat[i] = (30 * e7 + daysN[i]) * k; pace[i] = e7;

@@ -287,7 +287,7 @@
     <div>
       <h3>Spotify export</h3>
       <p class="meta">Request your Extended streaming history from Spotify's Account Privacy page, then drop the ZIP (or its JSON files) here.</p>
-      <label class="check"><input id="mb-tags" type="checkbox"> Look up genres and home countries on MusicBrainz (sends your top 200 artist names to MusicBrainz, nothing else; takes about 4 minutes the first time)</label>
+      <label class="check"><input id="mb-tags" type="checkbox"> Look up genres and home countries on MusicBrainz (sends the names of artists you played on 2+ days, nothing else; about a second each the first time, then remembered)</label>
       <p class="meta">Or add an artists.csv (artist,genre) and an artist_countries.csv (artist,country) with the same drop. They stay in your browser and win over anything looked up.</p>
       <label class="drop" id="drop">
         <input id="files" type="file" accept=".zip,.json,.gz,.csv,application/zip,application/json,application/gzip,text/csv" multiple>
@@ -303,7 +303,7 @@
       <button id="lfm-go">Load from Last.fm</button>
     </div>
   </div>
-  <p class="demo-line">Just want to look around? <button class="ghost" data-demo>Random listener</button> <span class="meta">A made-up listener over 187 well-known artists from 21 genres and 9 regions. Every press deals new tastes, plays, skips and streaks.</span></p>
+  <p class="demo-line">Just want to look around? <button class="ghost" data-demo>Random listener</button> <span class="meta">A made-up listener over 187 well-known artists from 21 genres and 14 regions. Every press deals new tastes, plays, skips and streaks.</span></p>
   <p class="status" id="own-status" role="status"></p>
   <button id="own-reset" class="ghost" hidden>Back to the sample market</button>
   <button id="mb-dl" class="ghost" hidden>Download tags</button>

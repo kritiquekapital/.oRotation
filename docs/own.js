@@ -279,10 +279,14 @@ async function onFiles(list) {
     holdOpen = useMb;
     let market = await show(plays, 'your Spotify export');
     if (market && useMb) {
-      const found = await mbLookup(market.artists);
-      mbGenres = found.genres; mbCountries = found.countries; holdOpen = false;
+      const found = await mbLookup(market.artists, async part => { mbGenres = part.genres; mbCountries = part.countries; await show(plays, 'your Spotify export'); });
+      mbGenres = found.genres; mbCountries = found.countries;
       market = await show(plays, 'your Spotify export', {}, false);
-      if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of your top ${Math.min(MB_TOP, market.artists.length)}; only artist names were sent. Download tags saves them to fix and drop back in.`);
+      const near = market ? genresFromNeighbors(market) : {};
+      holdOpen = false;
+      if (Object.keys(near).length) market = await show(plays, 'your Spotify export', near, false);
+      if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of the ${found.asked} you played on 2+ days; only artist names were sent.` +
+        (Object.keys(near).length ? ` ${Object.keys(near).length} more took the genre of artists you play them with.` : '') + ' Download tags saves them to fix and drop back in.');
       return;
     }
     holdOpen = false;
@@ -322,7 +326,7 @@ document.addEventListener('click', e => {
 // ---------- MusicBrainz: genres and home countries, only when you tick the box ----------
 // Only artist names are sent, one a second (MusicBrainz's limit). Answers are kept in this browser,
 // so each artist is looked up once.
-const MB = 'https://musicbrainz.org/ws/2/artist/', MB_KEY = 'rotation-mb-v1', MB_TOP = 200;
+const MB = 'https://musicbrainz.org/ws/2/artist/', MB_KEY = 'rotation-mb-v1', MB_TOP = 800;   // everyone heard on 2+ days, up to 800
 // MusicBrainz tags -> Rotation's genres. Earlier rules win a tie, so regional scenes beat plain "pop" or "rap".
 const GENRE_RULES = [
   ['K-pop', /\bk-?pop\b|korean/], ['J-pop', /\bj-?(pop|rock)\b|japanese|anime|city pop|vocaloid|visual kei/],
@@ -361,11 +365,14 @@ function pickArtist(name, list) {
   return pool.sort((a, b) => ((b.tags || []).length + (b.country ? 3 : 0) + +b.score / 50) - ((a.tags || []).length + (a.country ? 3 : 0) + +a.score / 50))[0] || null;
 }
 const mbCache = () => { try { return JSON.parse(localStorage.getItem(MB_KEY) || '{}'); } catch { return {}; } };
-async function mbLookup(artists) {
+async function mbLookup(artists, onBatch) {
   const cache = mbCache(), save = () => { try { localStorage.setItem(MB_KEY, JSON.stringify(cache)); } catch { /* storage full or off */ } };
-  const top = [...artists].sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_TOP);
+  const top = [...artists].filter(a => (a.latest.days || 0) >= 2)
+    .sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_TOP);
   const todo = top.filter(a => !(a.name in cache));
+  const found = () => { const genres = {}, cc = {}; for (const a of top) { const x = cache[a.name]; if (x?.g) genres[a.name] = x.g; if (x?.c) cc[a.name] = x.c; } return {genres, countries: cc}; };
   for (const [i, a] of todo.entries()) {
+    if (onBatch && i && i % 150 === 0) { save(); await onBatch(found()); }   // show what's in so far on a long first run
     status(`Looking up genres and home countries on MusicBrainz: ${i + 1} of ${todo.length} (about ${Math.ceil((todo.length - i) * 1.1 / 60)} min left)…`);
     let hit = null;
     for (let k = 0; k < 4; k++) {
@@ -382,9 +389,25 @@ async function mbLookup(artists) {
     await new Promise(z => setTimeout(z, 1100));   // MusicBrainz allows one request a second
   }
   save();
-  const genres = {}, cc = {};
-  for (const a of top) { const x = cache[a.name]; if (x?.g) genres[a.name] = x.g; if (x?.c) cc[a.name] = x.c; }
-  return {genres, countries: cc, looked: todo.length};
+  return {...found(), looked: todo.length, asked: top.length};
+}
+// artists nobody could tag take the genre of the artists you play them back to back with (3+ times, 40%+ of it)
+function genresFromNeighbors(market) {
+  const byT = Object.fromEntries(market.artists.map(a => [a.ticker, a])), guess = {};
+  const tagged = a => a && a.genre && a.genre !== 'Untagged' ? a.genre : guess[a?.name];
+  for (let pass = 0; pass < 2; pass++) {
+    const votes = {};
+    for (const e of market.edges || []) for (const [x, y] of [[e.a, e.b], [e.b, e.a]]) {
+      const me = byT[x], g = tagged(byT[y]);
+      if (!me || tagged(me) || !g) continue;
+      (votes[me.name] = votes[me.name] || {})[g] = (votes[me.name][g] || 0) + e.weight;
+    }
+    for (const [name, v] of Object.entries(votes)) {
+      const total = Object.values(v).reduce((s, n) => s + n, 0), [g, n] = Object.entries(v).sort((p, q) => q[1] - p[1])[0];
+      if (total >= 3 && n / total >= 0.4) guess[name] = g;
+    }
+  }
+  return guess;
 }
 // save what this market knows as the two tag files, to fix by hand and drop back in
 let lastMarket = null;

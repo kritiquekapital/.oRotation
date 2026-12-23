@@ -86,22 +86,57 @@ SELECT a.artist, a.day, COUNT(DISTINCT s.track) AS songs_365
 FROM artist_day a JOIN sd s ON s.artist = a.artist AND s.day BETWEEN a.day - 364 AND a.day
 GROUP BY 1, 2;
 
+-- Sector mood: how much you're playing each genre lately (7-day EMA) against its usual (90-day EMA),
+-- leaving the artist itself out. On a country day every country artist gets a lift; when a whole genre
+-- goes unplayed, all of it slides, even the artists you didn't touch. Untagged artists have no sector.
+CREATE OR REPLACE TABLE genre_series AS
+WITH g AS (
+    SELECT a.day, i.genre, SUM(a.minutes) AS minutes
+    FROM artist_day a JOIN artist_info i USING (artist)
+    WHERE COALESCE(i.genre, '') NOT IN ('', 'Untagged')
+    GROUP BY 1, 2
+),
+cal AS (
+    SELECT x.genre, CAST(d.d AS DATE) AS day
+    FROM (SELECT DISTINCT genre FROM g) x,
+         generate_series((SELECT MIN(day) FROM artist_day), (SELECT MAX(day) FROM artist_day), INTERVAL 1 DAY) AS d(d)
+)
+SELECT c.genre, c.day, COALESCE(g.minutes, 0) AS minutes, ROW_NUMBER() OVER (PARTITION BY c.genre ORDER BY c.day) AS rn
+FROM cal c LEFT JOIN g USING (genre, day);
+
+CREATE OR REPLACE TABLE genre_mood AS
+WITH RECURSIVE r AS (
+    SELECT genre, rn, day, 0.25 * minutes AS g7, minutes * 2 / 91.0 AS g90 FROM genre_series WHERE rn = 1
+    UNION ALL
+    SELECT s.genre, s.rn, s.day, 0.25 * s.minutes + 0.75 * r.g7, s.minutes * 2 / 91.0 + r.g90 * 89 / 91.0
+    FROM genre_series s JOIN r ON s.genre = r.genre AND s.rn = r.rn + 1
+)
+SELECT genre, day, g7, g90 FROM r;
+
 CREATE OR REPLACE TABLE prices AS
 WITH win AS (
     SELECT e.*, COALESCE(d.songs_365, 0) AS songs_365,
+           -- sector multiplier: 1 + 0.25 x (mood - 1), mood held between 0.5 and 2, so 0.875 to 1.25;
+           -- left at 1 until the rest of the genre averages a minute a day
+           CASE WHEN gm.g90 - e.e90 >= 1
+                THEN 1 + 0.25 * (LEAST(2.0, GREATEST(0.5, (gm.g7 - e.e7) / (gm.g90 - e.e90))) - 1)
+                ELSE 1 END AS sector,
            SUM(CASE WHEN e.volume > 0 THEN 1 ELSE 0 END) OVER y365 AS days_365,
            SUM(e.starts) OVER y90 AS starts_90, SUM(e.skips) OVER y90 AS skips_90
     FROM ema e LEFT JOIN song_depth d USING (artist, day)
+         LEFT JOIN artist_info i ON i.artist = e.artist
+         LEFT JOIN genre_mood gm ON gm.genre = i.genre AND gm.day = e.day
     WINDOW y365 AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 364 PRECEDING AND CURRENT ROW),
            y90  AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
 ),
 adj AS (
     SELECT *,
            (0.8 + 0.4 * LEAST(1.0, LN(GREATEST(songs_365, 1)) / LN(30)))
-         * (CASE WHEN starts_90 >= 10 THEN LEAST(1.2, GREATEST(0.8, 1.2 - 0.8 * skips_90 / starts_90)) ELSE 1.0 END) AS k
+         * (CASE WHEN starts_90 >= 10 THEN LEAST(1.2, GREATEST(0.8, 1.2 - 0.8 * skips_90 / starts_90)) ELSE 1.0 END)
+         * sector AS k
     FROM win
 )
-SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365,
+SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365, sector,
        (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
        (30 * e7 + days_365) * k AS heat,
        30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,

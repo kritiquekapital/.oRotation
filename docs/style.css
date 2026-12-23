@@ -178,7 +178,7 @@ dialog h3{color:var(--ink);font-size:14px;margin:8px 0 4px}
 dialog label{display:block;margin-top:8px;font-size:13px}
 dialog label input{margin-top:4px}
 .check{display:flex!important;gap:8px;align-items:flex-start}
-.check input{width:auto;min-height:0;margin-top:3px}
+.check input{flex:none;width:16px;height:16px;min-height:0;margin-top:2px}   /* flex:none so a long label never squeezes the box to a dot */
 #lfm-go{margin-top:10px;padding:8px 14px;background:var(--accent);color:var(--on-accent)}
 .drop{display:grid;place-items:center;border:2px dashed var(--line);border-radius:10px;min-height:96px;margin-top:8px;cursor:pointer;text-align:center;padding:12px}
 .drop.over{border-color:var(--accent)}
