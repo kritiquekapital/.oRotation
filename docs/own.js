@@ -250,15 +250,19 @@ function fromAccountData(list) {
   return out;
 }
 
+let mbGenres = {}, mbCountries = {}, holdOpen = false;   // holdOpen: keep the window up while a lookup runs
 async function show(plays, label, genres = {}, viaLastfm = false, tickers = {}) {
   status(`Building your market from ${plays.length.toLocaleString()} plays…`);
   await new Promise(r => setTimeout(r, 30));
-  const {market, files} = E.build(plays, {genres: {...genres, ...tagGenres}, tickers: {...tickers, ...tagTickers}, countries: {...countries, ...tagCountries},
-    indexTickers: {'Untagged': 'MISC', 'Other': 'OTHR'}});
+  // your tag files win over MusicBrainz, which wins over Last.fm and the site's own list
+  const {market, files} = E.build(plays, {genres: {...genres, ...mbGenres, ...tagGenres}, tickers: {...tickers, ...tagTickers},
+    countries: {...countries, ...mbCountries, ...tagCountries}, indexTickers: {'Untagged': 'MISC', 'Other': 'OTHR'}});
+  lastMarket = market.artists.length ? market : null;
+  $('mb-dl').hidden = !lastMarket;
   if (!market.artists.length) { status('No music plays found in those files.'); return null; }
   window.Ticker.load(market, files, label);
   $('own-reset').hidden = false;
-  setTimeout(() => { const d = document.getElementById('own-dlg'); if (d && d.open) d.close(); }, 1500);
+  if (!holdOpen) setTimeout(() => { const d = document.getElementById('own-dlg'); if (d && d.open) d.close(); }, 1500);
   status(`Done: ${market.artists.length} artists from ${plays.length.toLocaleString()} plays. ` +
     (viaLastfm ? 'Only Last.fm was asked for anything; nothing else left your browser.' : 'Nothing left your browser.'));
   return market;
@@ -270,8 +274,18 @@ async function onFiles(list) {
   try {
     const plays = await readFiles([...list]);
     if (!plays.length) { status(zipNote || 'Those files had no listening history. Look for Streaming_History_Audio files in the ZIP.'); return; }
-    spotifyPlays = plays;
-    const market = await show(plays, 'your Spotify export');
+    spotifyPlays = plays; mbGenres = {}; mbCountries = {};
+    const useMb = $('mb-tags').checked;
+    holdOpen = useMb;
+    let market = await show(plays, 'your Spotify export');
+    if (market && useMb) {
+      const found = await mbLookup(market.artists);
+      mbGenres = found.genres; mbCountries = found.countries; holdOpen = false;
+      market = await show(plays, 'your Spotify export', {}, false);
+      if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of your top ${Math.min(MB_TOP, market.artists.length)}; only artist names were sent. Download tags saves them to fix and drop back in.`);
+      return;
+    }
+    holdOpen = false;
     const key = $('lfm-key').value.trim(), tagged = Object.keys(tagGenres).length;
     if (market && key && $('lfm-tags').checked) await show(plays, 'your Spotify export', await genresFor(market.artists, '', key), true);
     else if (market && tagged) status($('own-status').textContent + ` Genres for ${tagged} artists and home countries for ${Object.keys(tagCountries).length} came from your tag files.`);
@@ -304,6 +318,91 @@ document.addEventListener('click', e => {
   if (quick) { loadDemo(quick); return; }
   if (e.target.closest('[data-demo]')) { const d = $('own-dlg'); if (d && !d.open && d.showModal) d.showModal(); loadDemo(); }
 });
+
+// ---------- MusicBrainz: genres and home countries, only when you tick the box ----------
+// Only artist names are sent, one a second (MusicBrainz's limit). Answers are kept in this browser,
+// so each artist is looked up once.
+const MB = 'https://musicbrainz.org/ws/2/artist/', MB_KEY = 'rotation-mb-v1', MB_TOP = 200;
+// MusicBrainz tags -> Rotation's genres. Earlier rules win a tie, so regional scenes beat plain "pop" or "rap".
+const GENRE_RULES = [
+  ['K-pop', /\bk-?pop\b|korean/], ['J-pop', /\bj-?(pop|rock)\b|japanese|anime|city pop|vocaloid|visual kei/],
+  ['Mandopop', /mandopop|c-?pop|cantopop|chinese|taiwanese/], ['Afrobeats', /afro ?beats?|afropop|amapiano|afro-?fusion|nigerian|alté/],
+  ['Brazilian', /\bmpb\b|bossa nova|sertanejo|funk carioca|baile funk|brazilian|samba|pagode|forr[oó]/],
+  ['Arabic & Turkish', /arabic|turkish|khaleeji|ra[iï]\b|mahraganat|anatolian/],
+  ['South Asian', /bollywood|filmi|punjabi|bhangra|indian|desi|pakistani|qawwali|tamil|telugu/],
+  ['Latin', /reggaet[oó]n|\blatin|urbano|bachata|salsa|cumbia|regional mexican|corridos|dembow|tango|flamenco/],
+  ['Reggae', /reggae|dancehall|\bdub\b|\bska\b|roots/], ['Russian', /russian/], ['French', /\bfrench|chanson|vari[eé]t[eé]/],
+  ['UK rap', /grime|uk drill|uk hip.?hop|british hip.?hop|road rap/],
+  ['Hyperpop', /hyperpop|digicore|glitchcore|bubblegum bass|pc music|plugg|rage|cloud rap|emo rap/],
+  ['Hip-hop', /hip.?hop|\brap\b|trap|drill|boom bap|gangsta/],
+  ['R&B', /\br&b\b|\brnb\b|rhythm and blues|neo.?soul|\bsoul\b|funk\b/],
+  ['Country', /country|americana|bluegrass|\bfolk\b|singer.songwriter/],
+  ['Jazz & classical', /jazz|classical|orchestral|opera|baroque|romantic era|contemporary classical|modern classical|minimalism/],
+  ['Electronic', /electronic|house|techno|\bedm\b|dubstep|drum and bass|\bdnb\b|trance|ambient|\bidm\b|electro|breakbeat|garage|dance|bass music|future bass|footwork|jungle|downtempo|trip hop/],
+  ['Indie', /\bindie|shoegaze|dream pop|lo-?fi|bedroom pop|slowcore|post-rock|math rock|midwest emo|alternative\b/],
+  ['Rock', /\brock\b|metal|punk|grunge|hardcore|\bemo\b|post-punk|new wave|garage rock|psychedelic/],
+  ['Pop', /\bpop\b|synth-?pop|dance-?pop|electropop|teen pop|art pop/],
+];
+function genreFromTags(tags) {
+  const score = {};
+  for (const {name, count} of tags || []) {
+    const t = String(name).toLowerCase(), w = Math.max(1, +count || 1);
+    const rule = GENRE_RULES.findIndex(([, re]) => re.test(t));
+    if (rule >= 0) score[rule] = (score[rule] || 0) + w;
+  }
+  const best = Object.entries(score).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  return best ? GENRE_RULES[best[0]][0] : null;
+}
+const norm = s => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+function pickArtist(name, list) {
+  const want = norm(name), exact = (list || []).filter(a => norm(a.name) === want || (a.aliases || []).some(x => norm(x.name) === want));
+  const pool = exact.length ? exact : (list || []).filter(a => +a.score >= 100).slice(0, 1);
+  // among exact matches, prefer the one MusicBrainz knows most about
+  return pool.sort((a, b) => ((b.tags || []).length + (b.country ? 3 : 0) + +b.score / 50) - ((a.tags || []).length + (a.country ? 3 : 0) + +a.score / 50))[0] || null;
+}
+const mbCache = () => { try { return JSON.parse(localStorage.getItem(MB_KEY) || '{}'); } catch { return {}; } };
+async function mbLookup(artists) {
+  const cache = mbCache(), save = () => { try { localStorage.setItem(MB_KEY, JSON.stringify(cache)); } catch { /* storage full or off */ } };
+  const top = [...artists].sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_TOP);
+  const todo = top.filter(a => !(a.name in cache));
+  for (const [i, a] of todo.entries()) {
+    status(`Looking up genres and home countries on MusicBrainz: ${i + 1} of ${todo.length} (about ${Math.ceil((todo.length - i) * 1.1 / 60)} min left)…`);
+    let hit = null;
+    for (let k = 0; k < 4; k++) {
+      try {
+        const r = await fetch(MB + '?' + new URLSearchParams({query: `artist:"${a.name.replace(/["\\]/g, ' ')}"`, limit: 5, fmt: 'json'}), {headers: {Accept: 'application/json'}});
+        if (r.status === 503 || r.status === 429) { await new Promise(z => setTimeout(z, 1500 * 2 ** k)); continue; }
+        if (r.ok) hit = pickArtist(a.name, (await r.json()).artists);
+        break;
+      } catch { await new Promise(z => setTimeout(z, 1500 * 2 ** k)); }
+    }
+    const cc = hit && (hit.country || (hit.area && (hit.area['iso-3166-1-codes'] || [])[0]));
+    cache[a.name] = {g: hit ? genreFromTags(hit.tags) : null, c: cc && /^[A-Z]{2}$/.test(cc) && !/^X[A-Z]$/.test(cc) ? cc : null};
+    if (i % 10 === 9) save();
+    await new Promise(z => setTimeout(z, 1100));   // MusicBrainz allows one request a second
+  }
+  save();
+  const genres = {}, cc = {};
+  for (const a of top) { const x = cache[a.name]; if (x?.g) genres[a.name] = x.g; if (x?.c) cc[a.name] = x.c; }
+  return {genres, countries: cc, looked: todo.length};
+}
+// save what this market knows as the two tag files, to fix by hand and drop back in
+let lastMarket = null;
+function downloadTags() {
+  if (!lastMarket) return;
+  const q = v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v;
+  const list = [...lastMarket.artists].sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0));
+  const g = 'artist,genre\n' + list.map(a => `${q(a.name)},${q(a.genre && a.genre !== 'Untagged' ? a.genre : '')}`).join('\n') + '\n';
+  const c = 'artist,country\n' + list.filter(a => a.country).map(a => `${q(a.name)},${a.country}`).join('\n') + '\n';
+  for (const [name, text] of [['artists.csv', g], ['artist_countries.csv', c]]) {
+    const url = URL.createObjectURL(new Blob([text], {type: 'text/csv'})), link = document.createElement('a');
+    link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+}
+$('mb-dl').addEventListener('click', downloadTags);
+try { $('mb-tags').checked = localStorage.getItem('rotation-mb-on') === '1'; } catch { /* storage off */ }
+$('mb-tags').addEventListener('change', e => { try { localStorage.setItem('rotation-mb-on', e.target.checked ? '1' : '0'); } catch { /* storage off */ } });
 
 // ---------- Last.fm ----------
 const API = 'https://ws.audioscrobbler.com/2.0/';
@@ -368,7 +467,7 @@ $('lfm-go').addEventListener('click', async () => {
 });
 
 $('own-reset').addEventListener('click', () => {
-  spotifyPlays = [];
+  spotifyPlays = []; lastMarket = null; $('mb-dl').hidden = true;
   window.Ticker.reload();
   $('own-reset').hidden = true;
   status(window.Ticker.siteMarket === false ? 'Back on the sample market.' : 'Back on the site market.');
