@@ -101,7 +101,7 @@ def r(x, n=3):
 # Tickers: from artists.csv, else made from the name (letters only, up to 4, made unique).
 used = {t for _, t, _ in info}
 # keep artist tickers clear of the genre and city index tickers (Post Malone would otherwise be POST, the post-punk index)
-used |= {t for t, _, _ in etf_lib.load_list(ROOT)}
+used |= {t for t, _, _ in etf_lib.load_list(ROOT) if t}
 used |= set(INDEX_TICKERS.values()) | set(regions.REGIONS) | {re.sub(r"[^A-Z0-9]", "", g.upper())[:4] for _, _, g in info if g}
 ticker_of = {a: t for a, t, _ in info}
 def auto_ticker(name):

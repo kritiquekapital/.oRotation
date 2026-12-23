@@ -215,7 +215,9 @@ async function openTicker(ticker) {
   const home = !isIdx && a.country ? ` · <span class="flag" aria-hidden="true">${flag(a.country)}</span>${esc(countryName(a.country))}` +
     (a.region && M.byTicker[a.region] ? ` <button class="link" data-t="${esc(a.region)}">${esc(M.byTicker[a.region].city || a.region)}</button>` : '') : '';
   const where = isRegion(a) ? ` · ${a.countries.map(c => `<span class="flag" aria-hidden="true">${flag(c)}</span>`).join('')} ${a.countries.length} ${a.countries.length === 1 ? 'country' : 'countries'}` : '';
-  const track = isEtf(a) && L.tracking_30 != null ? ` · ${(L.tracking_30 * 100).toFixed(1)}% of ${w('volume', 'your listening')} (30D)` : '';
+  const track = (isEtf(a) && L.tracking_30 != null ? ` · ${(L.tracking_30 * 100).toFixed(1)}% of ${w('volume', 'your listening')} (30D)` : '') +
+    (L.status === 'listed' && L.listed_on ? ` · listed ${esc(fmtDay(L.listed_on))}` : '') +
+    (L.status === 'delisted' ? `<span class="badge delisted">${w('Delisted', 'Dropped off')} ${esc(fmtDay(L.delisted_on))}</span>` : '');
   $('meta').innerHTML = isIdx ? w(`${L.members} active of ${a.members.length} members`, `${L.members} of ${a.members.length} artists playing`) + where + track + (lead ? ` · ${w('top holding', 'most played')} <button class="link" data-t="${esc(lead.ticker)}">${esc(lead.name)}</button>` : '')
     : `${esc(a.genre)}${home} · ${w('trading since', 'in your rotation since')} ${esc(fmtDay(a.first_day))}<span class="badge ${esc(L.tier)}">${esc(tierName(L.tier))}</span>${L.fiery ? `<span class="badge">${w('Fiery run', 'On fire')}</span>` : ''}`;
   $('price').innerHTML = esc(num(heat, 2)) + (MUSIC() ? `<span class="unit">${isIdx ? 'heat' : 'min a day'}</span>` : '');
@@ -233,6 +235,7 @@ async function openTicker(ticker) {
   ];
   const leadBtn = lead ? `<button class="link" data-t="${esc(lead.ticker)}">${esc(MUSIC() ? lead.name : lead.ticker)}</button><small>${num(lead.latest.price, 1)} min/day</small>` : '–';
   const etfRows = isEtf(a) ? [[w('Tracking (30D)', 'Your listening in it (30D)'), L.tracking_30 == null ? '–' : (L.tracking_30 * 100).toFixed(1) + '%'],
+    ...(L.share_90 != null ? [[w('Listing share (90D)', 'Share of your last 90 days'), (L.share_90 * 100).toFixed(1) + '%']] : []),
     [w('Biggest holding', 'Biggest holding'), a.members.length ? `<button class="link" data-t="${esc(a.members[0])}">${esc(nameOf(M.byTicker[a.members[0]]))}</button><small>${(a.weights[0] * 100).toFixed(1)}%</small>` : '–']] : [];
   $('stats').innerHTML = kv(isIdx ? [...common, ...etfRows, [w('Top holding (by price)', 'Most played'), leadBtn], [w('Members', 'Artists'), a.members.length]] : [
     ...common,
@@ -313,6 +316,7 @@ function drawWatchlist() {
   const lvl = a => a.kind === 'index' ? a.latest.level : a.latest.heat != null ? a.latest.heat : a.latest.price;
   const loud = list => list.filter(a => {
     if (a.kind !== 'index' && a.latest.days != null && a.latest.days < 5) { passing.push(a); return false; }
+    if (a.latest.status === 'delisted') { quiet.push(a); return false; }   // an ETF that fell under its bar
     return (lvl(a) || 0) >= 0.05 || (quiet.push(a), false);
   });
   const I = loud(idx), E = loud(etf), Rg = loud(reg), Ar = loud(art), open = wlQuietOpen || !!wlFilter, popen = wlPassOpen || !!wlFilter;
