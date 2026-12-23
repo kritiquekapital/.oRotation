@@ -2,7 +2,10 @@
 // builds the market with engine.js and hands it to the page. Nothing is uploaded or stored.
 {
 const $ = id => document.getElementById(id);
-const status = t => { $('own-status').textContent = t; };
+const status = t => {   // also brings the line into view, so a phone shows it without scrolling the window
+  const el = $('own-status'); el.textContent = t;
+  try { el.scrollIntoView({block: 'nearest', behavior: 'smooth'}); } catch { /* old browsers */ }
+};
 const E = window.TickerEngine;
 const JSZIP = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
 let spotifyPlays = [];
@@ -174,16 +177,19 @@ function loadScript(src) {
   });
 }
 
-const isHistoryName = n => /(Streaming_History_Audio|endsong)[^/]*\.json$/i.test(n);
+// Extended streaming history (Streaming_History_Audio_*, older endsong_*) or the smaller Account data export (StreamingHistory_music_*, StreamingHistory0)
+const isHistoryName = n => /(Streaming_History_Audio|endsong|StreamingHistory_music|StreamingHistory\d)[^/]*\.json$/i.test(n);
 
+let zipNote = '';
 async function readFiles(list) {
-  const texts = [];
+  const texts = []; zipNote = '';
   for (const f of list) {
     if (/\.zip$/i.test(f.name) || f.type.includes('zip')) {
       status('Opening the ZIP…');
       await loadScript(JSZIP);
       const zip = await window.JSZip.loadAsync(await f.arrayBuffer());
-      const entries = Object.values(zip.files).filter(e => !e.dir && isHistoryName(e.name));
+      const all = Object.values(zip.files).filter(e => !e.dir), entries = all.filter(e => isHistoryName(e.name));
+      if (!entries.length) zipNote = `That ZIP has ${all.length} files but none of Spotify's listening history files. Look for a ZIP with Streaming_History_Audio files in it.`;
       for (const [i, e] of entries.entries()) { status(`Reading ${i + 1} of ${entries.length} history files…`); texts.push(await e.async('string')); }
     } else if (/\.json$/i.test(f.name)) {
       texts.push(await f.text());
@@ -192,9 +198,22 @@ async function readFiles(list) {
   const plays = [];
   for (const t of texts) {
     let list; try { list = JSON.parse(t); } catch { continue; }
-    if (Array.isArray(list) && list.length && 'master_metadata_album_artist_name' in list[0]) plays.push(...E.fromSpotifyJson(list));
+    if (!Array.isArray(list) || !list.length) continue;
+    if ('master_metadata_album_artist_name' in list[0]) plays.push(...E.fromSpotifyJson(list));
+    else if ('artistName' in list[0] && 'endTime' in list[0]) plays.push(...fromAccountData(list));
   }
   return plays;   // only time, artist, length and skip are kept; IP, username and device are never read
+}
+// The Account data export: one year, times in UTC to the minute, no skips. Plays under 30 seconds count as skips.
+function fromAccountData(list) {
+  const out = [];
+  for (const r of list) {
+    if (!r.artistName || !r.endTime || r.artistName === 'Unknown Artist') continue;
+    const ms = +r.msPlayed || 0, end = Date.parse(r.endTime.replace(' ', 'T') + ':00Z');
+    if (!isFinite(end)) continue;
+    out.push({t: end - ms, artist: r.artistName, track: r.trackName || undefined, ms, skipped: ms < 30000, src: 'spotify'});
+  }
+  return out;
 }
 
 async function show(plays, label, genres = {}, viaLastfm = false, tickers = {}) {
@@ -215,7 +234,7 @@ async function onFiles(list) {
   if (!list.length) return;
   try {
     const plays = await readFiles([...list]);
-    if (!plays.length) { status('Those files had no listening history. Look for Streaming_History_Audio files in the ZIP.'); return; }
+    if (!plays.length) { status(zipNote || 'Those files had no listening history. Look for Streaming_History_Audio files in the ZIP.'); return; }
     spotifyPlays = plays;
     const market = await show(plays, 'your Spotify export');
     const key = $('lfm-key').value.trim();
