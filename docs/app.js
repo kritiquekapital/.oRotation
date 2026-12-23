@@ -5,6 +5,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pct = x => x == null || !isFinite(x) ? '–' : (x > 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
 const num = (x, d = 1) => x == null ? '–' : Number(x).toFixed(d);
+// prices: 2 decimals under 100, 1 under 1,000, then whole numbers with commas
+const pz = x => x == null || !isFinite(x) ? '–' : x >= 1000 ? Math.round(x).toLocaleString('en-US') : Number(x).toFixed(x >= 100 ? 1 : 2);
 const cls = x => x > 0 ? 'up' : x < 0 ? 'down' : '';
 const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
 const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
@@ -220,7 +222,7 @@ async function openTicker(ticker) {
     (L.status === 'delisted' ? `<span class="badge delisted">${w('Delisted', 'Dropped off')} ${esc(fmtDay(L.delisted_on))}</span>` : '');
   $('meta').innerHTML = isIdx ? w(`${L.members} active of ${a.members.length} members`, `${L.members} of ${a.members.length} artists playing`) + where + track + (lead ? ` · ${w('top holding', 'most played')} <button class="link" data-t="${esc(lead.ticker)}">${esc(lead.name)}</button>` : '')
     : `${esc(a.genre)}${home} · ${w('trading since', 'in your rotation since')} ${esc(fmtDay(a.first_day))}<span class="badge ${esc(L.tier)}">${esc(tierName(L.tier))}</span>${L.fiery ? `<span class="badge">${w('Fiery run', 'On fire')}</span>` : ''}`;
-  $('price').innerHTML = esc(num(heat, 2)) + (MUSIC() ? `<span class="unit">${isIdx ? 'heat' : 'min a day'}</span>` : '');
+  $('price').innerHTML = esc(pz(heat)) + (MUSIC() ? `<span class="unit">heat</span>` : '');
   $('chg').textContent = `${pct(L.return_30)} 30D`;
   $('chg').className = 'chg ' + cls(L.return_30);
   $('cmp').hidden = !bench;
@@ -229,11 +231,11 @@ async function openTicker(ticker) {
   const last365 = series.slice(-365).map(r => r[1]);
   const kv = rows => rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('');
   const common = [
-    [w('30-day VWAP', '30-day average'), num(L.vwap_30, 2)],
-    [w('52-week high', 'Peak this year'), num(Math.max(...last365), 2)],
-    [w('52-week low', 'Low this year'), num(Math.min(...last365), 2)],
+    [w('30-day VWAP', '30-day average'), pz(L.vwap_30)],
+    [w('52-week high', 'Peak this year'), pz(Math.max(...last365))],
+    [w('52-week low', 'Low this year'), pz(Math.min(...last365))],
   ];
-  const leadBtn = lead ? `<button class="link" data-t="${esc(lead.ticker)}">${esc(MUSIC() ? lead.name : lead.ticker)}</button><small>${num(lead.latest.price, 1)} min/day</small>` : '–';
+  const leadBtn = lead ? `<button class="link" data-t="${esc(lead.ticker)}">${esc(MUSIC() ? lead.name : lead.ticker)}</button><small>${pz(lead.latest.price)}</small>` : '–';
   const etfRows = isEtf(a) ? [[w('Tracking (30D)', 'Your listening in it (30D)'), L.tracking_30 == null ? '–' : (L.tracking_30 * 100).toFixed(1) + '%'],
     ...(L.share_90 != null ? [[w('Listing share (90D)', 'Share of your last 90 days'), (L.share_90 * 100).toFixed(1) + '%']] : []),
     [w('Biggest holding', 'Biggest holding'), a.members.length ? `<button class="link" data-t="${esc(a.members[0])}">${esc(nameOf(M.byTicker[a.members[0]]))}</button><small>${(a.weights[0] * 100).toFixed(1)}%</small>` : '–']] : [];
@@ -243,6 +245,7 @@ async function openTicker(ticker) {
     [w('Volatility (90D, weekly)', 'Mood swings (week to week)'), num(L.volatility_90, 2)],
     [w('Market share (90D)', 'Share of your listening (90D)'), L.market_share_90 == null ? '–' : (L.market_share_90 * 100).toFixed(1) + '%'],
     [w('Short interest (skips)', 'Skip rate (30D)'), L.short_interest_30 == null ? '–' : (L.short_interest_30 * 100).toFixed(0) + '%'],
+    ...(L.days_365 != null ? [[w('Days heard (1Y)', 'Days you played them (1Y)'), L.days_365], [w('Songs played (1Y)', 'Different songs (1Y)'), L.songs_365]] : []),
     [w(`Alpha vs $${a.index} (30D)`, `vs ${a.genre} (30D)`), `<span class="${cls(L.alpha_30)}">${pct(L.alpha_30)}</span>`],
     ...(cache[ticker] && cache[ticker].top_tracks ? [[w('Top holdings (songs)', 'Top songs'), cache[ticker].top_tracks.slice(0, 3).map(([t, n]) => `${esc(t)} <small>${n}</small>`).join('<br>')]] : []),
   ]);
@@ -308,13 +311,13 @@ function drawWatchlist() {
     const main = MUSIC() ? (reg ? a.city : a.kind === 'index' ? a.genre : a.name) : (a.kind === 'index' ? '$' : '') + a.ticker;
     const sub = MUSIC() ? (reg ? a.genre : a.kind === 'index' ? '' : a.ticker) : reg ? a.city : a.kind === 'index' ? a.genre : a.name;
     return `<li role="option" tabindex="-1" data-t="${esc(a.ticker)}" aria-selected="false"><span class="t">${a.image ? `<img class="av" src="${esc(a.image)}" alt="" loading="lazy" style="border-color:${color || 'transparent'}">` : `<i class="dot" style="background:${color || 'var(--mute)'}"></i>`}${esc(main)}<small>${esc(sub)}</small></span>` +
-      `<span class="n">${num(p, p >= 100 ? 1 : 2)}</span><span class="n ${cls(a.latest.return_30)}">${pct(a.latest.return_30)}</span></li>`;
+      `<span class="n">${a.kind === 'index' ? num(p, p >= 100 ? 1 : 2) : pz(p)}</span><span class="n ${cls(a.latest.return_30)}">${pct(a.latest.return_30)}</span></li>`;
   };
   // anything at zero right now (not played lately) drops into one folded "Quiet" group at the bottom,
   // so the list doesn't fill with empties; a filter search opens it
   // artists heard on fewer than 5 days drop into their own folded "Passing through" group too
   const quiet = [], passing = [];
-  const lvl = a => a.kind === 'index' ? a.latest.level : a.latest.heat != null ? a.latest.heat : a.latest.price;
+  const lvl = a => a.kind === 'index' ? a.latest.level : a.latest.pace != null ? a.latest.pace : a.latest.heat != null ? a.latest.heat : a.latest.price;   // pace: minutes a day lately
   const loud = list => list.filter(a => {
     if (a.kind !== 'index' && a.latest.days != null && a.latest.days < 5) { passing.push(a); return false; }
     if (a.latest.status === 'delisted') { quiet.push(a); return false; }   // an ETF that fell under its bar
@@ -379,10 +382,10 @@ function musicNews(n) {
     case 'downlist': return 'Slips back to a deep cut';
     case 'delist': return 'Falls out of rotation after 90 days without a play';
     case 'relist': return (x = m(/after (\d+) days/)) ? `Back in rotation after ${x[1]} days away` : 'Back in rotation';
-    case 'fiery': return 'On fire: 5 straight days at double their usual heat';
+    case 'fiery': return 'On fire: 5 straight days at three times their usual listening';
     case 'move': return (x = m(/(up|down) (\d+%)/)) ? `${x[1] === 'up' ? 'Heats up' : 'Cools off'} ${x[2]} this week` : t;
     case 'short': return (x = m(/(\d+%)/)) ? `You're skipping ${x[1]} of their tracks` : t;
-    case 'ath': return (x = m(/of ([\d.]+)/)) ? `New peak: ${x[1]} minutes a day` : 'New peak';
+    case 'ath': return (x = m(/of ([\d,.]+)/)) ? `New peak: ${x[1]}` : 'New peak';
     case 'release': return t.replace(/^Earnings day: /, 'Drop day: ');
     case 'reaction': return (x = m(/(up|down) (\d+%) two weeks after (.+)$/)) ? `${x[1] === 'up' ? 'Up' : 'Down'} ${x[2]} two weeks after ${x[3]}` : t;
     case 'index':
@@ -424,11 +427,11 @@ function drawPeriod() {
   let hi = S[0], lo = S[0];
   S.forEach(r => { if (r[1] > hi[1]) hi = r; if (r[1] < lo[1]) lo = r; });
   const plays = S.reduce((s, r) => s + r[2], 0), mins = S.reduce((s, r) => s + (r[4] || 0), 0);
-  const change = first >= 0.5 ? last / first - 1 : null;
+  const change = first >= 3 ? last / first - 1 : null;
   const rows = [
     ['Change', `<span class="${cls(change)}">${pct(change)}</span>`],
-    [w('High', 'Peak'), `${num(hi[1], 2)}<small>${esc(fmtDay(hi[0]))}</small>`],
-    ['Low', `${num(lo[1], 2)}<small>${esc(fmtDay(lo[0]))}</small>`],
+    [w('High', 'Peak'), `${pz(hi[1])}<small>${esc(fmtDay(hi[0]))}</small>`],
+    ['Low', `${pz(lo[1])}<small>${esc(fmtDay(lo[0]))}</small>`],
     ['Plays', plays.toLocaleString()],
     ['Hours', (mins / 60).toFixed(1)],
   ];
@@ -1095,7 +1098,8 @@ function drawChart(p, hoverDay) {
   for (let q = 0; q <= 5; q++) {
     const v = minP + (maxP - minP) * q / 5, yy = Math.round(y(v)) + 0.5;
     g.beginPath(); g.moveTo(0, yy); g.lineTo(plotW, yy); g.stroke();
-    g.fillText(v.toFixed(v < 10 ? 2 : 1), plotW + 8, yy + 4);
+    const st = (maxP - minP) / 5, dp = st < 0.1 ? 2 : st < 1 ? 1 : 0;   // enough decimals to tell the lines apart
+    g.fillText(dp === 0 && v >= 1000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(dp), plotW + 8, yy + 4);
   }
   // time grid and dates
   const span = Date.parse(S[n - 1][0]) - Date.parse(S[0][0]);
@@ -1193,7 +1197,7 @@ function drawChart(p, hoverDay) {
     g.fillStyle = fill; g.fillRect(plotW + 1, yy - 9, AXIS - 2, 18);
     g.fillStyle = ink; g.textAlign = 'left'; g.fillText(text, plotW + 7, yy + 4);
   };
-  if (head) tag(head[1], num(frac > 0 ? S[k - 1][1] + (S[k][1] - S[k - 1][1]) * frac : S[k - 1][1], 2), c.line, inkOn(c.line));
+  if (head) tag(head[1], pz(frac > 0 ? S[k - 1][1] + (S[k][1] - S[k - 1][1]) * frac : S[k - 1][1]), c.line, inkOn(c.line));
   // drag selection
   if (drag && drag.moved && drag.p === p) {
     const a = Math.min(drag.x0, drag.x1), b = Math.max(drag.x0, drag.x1);
@@ -1209,7 +1213,7 @@ function drawChart(p, hoverDay) {
     g.beginPath(); g.moveTo(xx, top); g.lineTo(xx, H - dateH); g.moveTo(0, yy); g.lineTo(plotW, yy); g.stroke(); g.setLineDash([]);
     g.fillStyle = c.line; g.beginPath(); g.arc(xx, yy, 3.5, 0, 7); g.fill();
     ovs.forEach(o => { const v = o.vals[hi]; if (v != null) { g.fillStyle = o.color; g.beginPath(); g.arc(xx, y(v), 3, 0, 7); g.fill(); } });
-    tag(yy, num(r[1], 2), c.panel, c.ink);
+    tag(yy, pz(r[1]), c.panel, c.ink);
     const dl = new Date(r[0] + 'T12:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
     const tw = g.measureText(dl).width + 14;
     g.fillStyle = c.panel; g.fillRect(Math.min(Math.max(xx - tw / 2, 0), plotW - tw), H - dateH, tw, dateH);
@@ -1218,11 +1222,11 @@ function drawChart(p, hoverDay) {
   const rel = d.releases[r[0]];
   const prev = ri ? S[ri - 1][1] : null, dchg = show && prev ? r[1] / prev - 1 : null;
   const who = split ? `<b class="pt">${esc(nameOf(d.meta))}</b> · ` : '';
-  p.tip.innerHTML = (p.hint ? `<span class="pick">Pick any ticker for this chart</span> · ` : '') + who + `${esc(fmtDay(r[0]))} · ${music ? 'Heat' : isIdx ? 'Level' : 'Price'} <b>${num(r[1], 2)}</b>` +
-    (dchg != null && prev >= 0.5 ? ` <span class="${cls(dchg)}">${pct(dchg)}</span>` : '') +
-    ` · ${w('Vol', 'Plays')} <b>${r[2]}</b>` + (r[3] != null ? ` · ${w('VWAP', 'Avg 30D')} <b>${num(r[3], 2)}</b>` : '') +
+  p.tip.innerHTML = (p.hint ? `<span class="pick">Pick any ticker for this chart</span> · ` : '') + who + `${esc(fmtDay(r[0]))} · ${music ? 'Heat' : isIdx ? 'Level' : 'Price'} <b>${pz(r[1])}</b>` +
+    (dchg != null && prev >= 3 ? ` <span class="${cls(dchg)}">${pct(dchg)}</span>` : '') +
+    ` · ${w('Vol', 'Plays')} <b>${r[2]}</b>` + (r[3] != null ? ` · ${w('VWAP', 'Avg 30D')} <b>${pz(r[3])}</b>` : '') +
     (r[5] != null ? ` · Skips <b>${Math.round(r[5] * 100)}%</b>` : '') + (d.songDay && d.songDay[r[0]] != null && d.songs[d.songDay[r[0]]] ? ` · ${w('Top track', '\u266A')} <b>${esc(d.songs[d.songDay[r[0]]])}</b>` : '') + (rel ? ` · ${w('Released', 'Dropped')} <b>${esc(rel.title)}</b>` : '') +
-    ovs.map(o => o.vals[ri] == null ? '' : ` · <i class="dot" style="background:${o.color}"></i>${esc(nameOf(o.meta))} <b>${num(o.vals[ri], 2)}</b>${o.rebased ? '<small>rebased</small>' : ''}`).join('');
+    ovs.map(o => o.vals[ri] == null ? '' : ` · <i class="dot" style="background:${o.color}"></i>${esc(nameOf(o.meta))} <b>${pz(o.vals[ri])}</b>${o.rebased ? '<small>rebased</small>' : ''}`).join('');
 }
 
 // ---------- replay effects ----------
@@ -1691,10 +1695,10 @@ function drawCard() {
   g.fillText(sub, 310, 250);
   // the number
   const heat = isIdx ? L.level : L.price;
-  g.fillStyle = col('--ink'); g.font = `700 120px ${display}`; g.fillText(num(heat, 2), 80, 450);
-  const wNum = g.measureText(num(heat, 2)).width;
+  g.fillStyle = col('--ink'); g.font = `700 120px ${display}`; g.fillText(pz(heat), 80, 450);
+  const wNum = g.measureText(pz(heat)).width;
   g.font = `500 32px ${bodyFont}`; g.fillStyle = col('--mute');
-  g.fillText(music ? (isIdx ? 'heat' : 'min a day') : (isIdx ? 'level' : 'price'), 96 + wNum, 450);
+  g.fillText(music ? 'heat' : (isIdx ? 'level' : 'price'), 96 + wNum, 450);
   g.fillStyle = (L.return_30 || 0) >= 0 ? col('--up') : col('--down'); g.font = `700 44px ${bodyFont}`;
   g.fillText(`${pct(L.return_30)} in 30 days`, 80, 510);
   // chart: the last six months
@@ -1708,9 +1712,9 @@ function drawCard() {
   g.fillStyle = col('--mute'); g.font = `500 24px ${bodyFont}`; g.fillText('Last 6 months', 80, 990);
   // stats
   const yr = S.slice(-365).map(r => r[1]);
-  const stats = isIdx ? [[w('Members', 'Artists'), a.members.length], [w('52-week high', 'Peak this year'), num(Math.max(...yr), 1)], [w('30-day VWAP', '30-day average'), num(L.vwap_30, 1)],
+  const stats = isIdx ? [[w('Members', 'Artists'), a.members.length], [w('52-week high', 'Peak this year'), pz(Math.max(...yr))], [w('30-day VWAP', '30-day average'), pz(L.vwap_30)],
                          ['Top', (topOf(a.members) || {}).name || '–'], [w('Active', 'Playing'), L.members], ['As of', fmtDay(M.as_of)]]
-    : [[w('52-week high', 'Peak this year'), num(Math.max(...yr), 1)], [w('30-day VWAP', '30-day average'), num(L.vwap_30, 1)], [w('Short interest', 'Skip rate'), L.short_interest_30 == null ? '–' : Math.round(L.short_interest_30 * 100) + '%'],
+    : [[w('52-week high', 'Peak this year'), pz(Math.max(...yr))], [w('30-day VWAP', '30-day average'), pz(L.vwap_30)], [w('Short interest', 'Skip rate'), L.short_interest_30 == null ? '–' : Math.round(L.short_interest_30 * 100) + '%'],
        [w('Market share', 'Share of listening'), L.market_share_90 == null ? '–' : (L.market_share_90 * 100).toFixed(1) + '%'], [w('Tier', 'Status'), tierName(L.tier)], [w('Trading since', 'Since'), fmtDay(a.first_day)]];
   stats.forEach(([k, v], i) => {
     const sx = 80 + (i % 3) * 310, sy = 1070 + Math.floor(i / 3) * 110;
@@ -2317,7 +2321,7 @@ function drawNowPlaying() {
   fillDisc($('np-disc'), top);
   $('np-name').textContent = top.name;
   $('np-scope').textContent = g ? `Most played in ${g.genre}` : 'Most played right now';
-  $('np-stat').textContent = `${num(top.latest.price, 1)} min a day`;
+  $('np-stat').textContent = top.latest.pace != null ? `${num(top.latest.pace, 1)} min a day lately` : pz(top.latest.price);
   const share = (top.latest.market_share_90 || 0) * 100;
   $('np-bar').style.width = Math.min(100, share).toFixed(1) + '%';
   $('np-bar-wrap').title = `${share.toFixed(1)}% of your listening over 90 days`;

@@ -18,7 +18,8 @@ def artist_news(a, rows, releases):
     # An artist "starts trading" on its 5th listening day, so one-off plays don't fill the feed.
     run_max, last_ath, last_move, last_play, si_high = 0, None, None, rows[0][0], False
     days_heard, was_listed, last_board = 0, False, None   # board moves make news at most once in 60 days
-    for i, (day, price, vol, vwap, mins, si, tier, fiery) in enumerate(rows):
+    for i, (day, price, vol, vwap, mins, si, tier, fiery, *more) in enumerate(rows):
+        pace_part = more[0] if more else price   # the minutes part of the price, without days heard
         if vol:
             days_heard += 1
             if days_heard == 5:
@@ -43,9 +44,9 @@ def artist_news(a, rows, releases):
                     and day >= WARMUP_UNTIL and (last_board is None or _gap(last_board, day) >= 90):
                 add(day, "uplist", f"{t} uplists to the main board: a steady share of your listening"); last_board = day
             if fiery and not prev[7]:
-                add(day, "fiery", f"{t} enters a fiery run: a binge at 3x its 90-day VWAP")
+                add(day, "fiery", f"{t} enters a fiery run: a binge at 3x its usual pace")
             # weekly move, listed artists only, at most one headline a month
-            if i >= 7 and tier == "listed" and min(price, rows[i - 7][1]) >= 2 and (last_move is None or _gap(last_move, day) >= 60):
+            if i >= 7 and tier == "listed" and min(price, rows[i - 7][1]) >= 60 and (last_move is None or _gap(last_move, day) >= 60):
                 r7 = price / rows[i - 7][1] - 1
                 if r7 >= 1.5:
                     add(day, "move", f"{t} up {r7:.0%} this week"); last_move = day
@@ -59,11 +60,12 @@ def artist_news(a, rows, releases):
                 si_high = False
         if vol:
             last_play = day
-        # all-time high, once it has a real history, at most every 45 days
-        if price > run_max:
-            if i >= 60 and tier == "listed" and price >= 3 and (last_ath is None or _gap(last_ath, day) >= 45):
-                add(day, "ath", f"{t} hits an all-time high of {price:.1f} minutes a day"); last_ath = day
-            run_max = price
+        # all-time high: a new peak in how much you listen (the minutes part, since days heard climbs
+        # steadily through a first year), once it has a real history, at most every 45 days
+        if pace_part > run_max:
+            if i >= 60 and tier == "listed" and pace_part >= 90 and (last_ath is None or _gap(last_ath, day) >= 45):
+                add(day, "ath", f"{t} hits an all-time high of {price:,.0f}"); last_ath = day
+            run_max = pace_part
     days = [r[0] for r in rows]
     for rday, title, kind in releases:
         if rday < days[0] or rday > days[-1]:
@@ -71,7 +73,7 @@ def artist_news(a, rows, releases):
         add(rday, "release", f"Earnings day: {a['name']} releases {title} ({kind.lower()})")
         i0 = days.index(rday)
         before, after_i = rows[max(0, i0 - 1)][1], i0 + 14
-        if after_i < len(rows) and before >= 0.5:
+        if after_i < len(rows) and before >= 5:
             move = rows[after_i][1] / before - 1
             add(days[after_i], "reaction", f"{t} is {'up' if move >= 0 else 'down'} {abs(move):.0%} two weeks after {title}")
     return out

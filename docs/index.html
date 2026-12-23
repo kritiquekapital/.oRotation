@@ -221,20 +221,22 @@
     <div class="rpane mod-body" id="rpane-about" hidden>
       <h3 data-m="How it works">How the market works</h3>
       <ul class="rules" data-for="trader">
-        <li><b>Price</b> is a 7-day moving average of minutes a day, so it falls on its own when you stop listening. A play counts at 30 seconds.</li>
-        <li><b>Genre indexes</b> work like ETFs: the sum of their members' prices, rebased so their first 30 days average 100.</li>
+        <li><b>Price</b> has two parts. Minutes: your listening pace as a 30-day figure (1 minute a day reads as 30), mostly from the last 90 days with 30% from the last year. Days heard: 1 for every day you played the artist in the past year. A play counts at 30 seconds.</li>
+        <li>Two adjustments of up to 20% each: <b>song depth</b> (one song on repeat counts less than 30+ different songs) and <b>skips</b> (a low skip rate counts more over 90 days).</li>
+        <li><b>Genre indexes</b> work like ETFs: the sum of their members' prices, rebased so 100 is their average over every day with listening.</li>
         <li><b>Short interest</b> is the share of track starts skipped over 30 days. <b>Alpha</b> is a 30-day return minus the genre index's.</li>
         <li><b>Earnings days</b> are release dates, with the price checked two weeks later.</li>
-        <li><b>Penny stock (OTC)</b>: under 60 minutes in 90 days. <b>Listed</b>: 60+ minutes over 3+ weeks. <b>Delisted</b>: no plays for 90 days.</li>
-        <li><b>Fiery run</b>: price at least twice its 90-day VWAP for 5 days in a row.</li>
+        <li><b>Listed</b>: at least 0.4% of your last 90 days of listening, over 3+ weeks. <b>Penny stock (OTC)</b>: everything else still playing. <b>Delisted</b>: no plays for 90 days.</li>
+        <li><b>Fiery run</b>: a 7-day pace at least 3 times the 90-day average and 5+ minutes a day, 5 days in a row.</li>
       </ul>
       <ul class="rules" data-for="music">
-        <li><b>Heat</b> is a 7-day average of the minutes a day you spend with an artist, so it cools on its own when you stop. A play counts at 30 seconds.</li>
-        <li><b>Genres</b> add up their artists' heat, starting from 100.</li>
+        <li><b>Heat</b> adds up how much you play an artist lately and how many days you played them this past year, so steady favorites stay warm between binges. A play counts at 30 seconds.</li>
+        <li>Playing lots of their songs, and rarely skipping, warms an artist up a little more.</li>
+        <li><b>Genres</b> add up their artists' heat, with 100 as their usual level.</li>
         <li><b>Skip rate</b> is the share of tracks you skipped over 30 days. <b>vs genre</b> compares an artist's 30-day change with their genre's.</li>
         <li><b>Drop days</b> are release dates, with a look back two weeks later.</li>
-        <li><b>Deep cut</b>: under 60 minutes in 90 days. <b>In rotation</b>: 60+ minutes over 3+ weeks. <b>Out of rotation</b>: no plays for 90 days.</li>
-        <li><b>On fire</b>: heat at least twice its usual level for 5 days in a row.</li>
+        <li><b>In rotation</b>: at least 0.4% of your listening over the last 90 days, across 3+ weeks. <b>Deep cut</b>: still playing, but less. <b>Out of rotation</b>: no plays for 90 days.</li>
+        <li><b>On fire</b>: 5 days in a row at three times your usual listening, and 5+ minutes a day.</li>
         <li>The record spins faster when an artist is heating up and stops when they're out of rotation.</li>
       </ul>
       <p><a class="link-btn" href="how.html">How it's built: the SQL behind every number →</a></p>

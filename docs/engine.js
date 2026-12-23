@@ -83,15 +83,35 @@ function build(plays, opts = {}) {
     const d0 = first[a], n = lastDay - d0 + 1, m = per.get(a);
     const vol = new Float64Array(n), min = new Float64Array(n), st = new Float64Array(n), sk = new Float64Array(n);
     for (const [d, c] of m) if (d >= d0 && d <= lastDay) { const i = d - d0; vol[i] = c[0]; min[i] = c[1]; st[i] = c[2]; sk[i] = c[3]; }
-    // price: 0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90 of daily minutes; heat: the 7-day EMA, which shows binges
-    // (same as scripts/metrics.sql). Every average starts from zero the day before the first play.
-    const price = new Float64Array(n), heat = new Float64Array(n);
-    let e7 = 0, e30 = 0, e60 = 0, e90 = 0;
-    for (let i = 0; i < n; i++) {
-      e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91;
-      price[i] = 0.5 * e30 + 0.3 * e60 + 0.2 * e90; heat[i] = e7;
-    }
+    // price (same as scripts/metrics.sql): (minutes part + days heard) x song depth x skips.
+    //   minutes part: 30 x (0.7 x (0.5 EMA30 + 0.3 EMA60 + 0.2 EMA90) + 0.3 x EMA365) of daily minutes
+    //   days heard: days played in the last 365; depth: 0.8 to 1.2 by songs in the last 365 days (log, 30+ = 1.2);
+    //   skips: 1.2 at no skips to 0.8 at 50%+ over 90 days (10+ starts). heat: the same with the 7-day EMA,
+    //   pace: the raw 7-day EMA in minutes a day. Every average starts from zero the day before the first play.
+    const price = new Float64Array(n), heat = new Float64Array(n), pace = new Float64Array(n), part = new Float64Array(n);
+    const songsN = new Float64Array(n), daysN = new Float64Array(n);
     const pre = arr => { const p = new Float64Array(n + 1); for (let i = 0; i < n; i++) p[i + 1] = p[i] + arr[i]; return p; };
+    {
+      const heard = vol.map(v => v > 0 ? 1 : 0), H = pre(heard), ST = pre(st), SK = pre(sk);
+      const ds = daySongs.get(a), last = new Map(), expire = new Map(); let live = 0;
+      let e7 = 0, e30 = 0, e60 = 0, e90 = 0, e365 = 0;
+      for (let i = 0; i < n; i++) {
+        for (const t of expire.get(i) || []) if (last.get(t) + 365 === i) live--;
+        const today = ds && ds.get(d0 + i);
+        if (today) for (const t of today.keys()) {
+          if (!(last.has(t) && last.get(t) + 365 > i)) live++;
+          last.set(t, i); let q = expire.get(i + 365); if (!q) expire.set(i + 365, q = []); q.push(t);
+        }
+        songsN[i] = live; daysN[i] = H[i + 1] - H[Math.max(0, i - 364)];
+        e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91; e365 += (min[i] - e365) * 2 / 366;
+        const s90 = ST[i + 1] - ST[Math.max(0, i - 89)], k90 = SK[i + 1] - SK[Math.max(0, i - 89)];
+        const k = (0.8 + 0.4 * Math.min(1, Math.log(Math.max(1, live)) / Math.log(30)))
+                * (s90 >= 10 ? Math.min(1.2, Math.max(0.8, 1.2 - 0.8 * k90 / s90)) : 1);
+        part[i] = 30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365);
+        price[i] = (part[i] + daysN[i]) * k;
+        heat[i] = (30 * e7 + daysN[i]) * k; pace[i] = e7;
+      }
+    }
     const pv = new Float64Array(n); for (let i = 0; i < n; i++) pv[i] = price[i] * vol[i];
     const P = {vol: pre(vol), min: pre(min), st: pre(st), sk: pre(sk), pv: pre(pv)};
     const m7 = new Float64Array(n); for (let i = 0; i < n; i++) m7[i] = P.min[i + 1] - P.min[Math.max(0, i - 6)];   // minutes over the last 7 days
@@ -106,22 +126,22 @@ function build(plays, opts = {}) {
       const out = i - 90; if (out >= 0 && vol[out] > 0) { const w = weekOf(out); wcount.set(w, wcount.get(w) - 1); if (!wcount.get(w)) weeks--; }
       const v30 = sum('vol', i, 30), v90 = sum('vol', i, 90);
       const vwap30 = v30 ? sum('pv', i, 30) / v30 : null, vwap90 = v90 ? sum('pv', i, 90) / v90 : null;
-      // returns need at least 0.1 min a day back then; volatility is week to week (same as scripts/metrics.sql)
+      // returns need a price of at least 3 back then; volatility is week to week (same as scripts/metrics.sql)
       const lag = i >= 30 ? price[i - 30] : null, lag90 = i >= 90 ? price[i - 90] : null;
-      const ret30 = lag != null && lag >= 0.1 ? price[i] / lag - 1 : null;
-      const ret90 = lag90 != null && lag90 >= 0.1 ? price[i] / lag90 - 1 : null;
+      const ret30 = lag != null && lag >= 3 ? price[i] / lag - 1 : null;
+      const ret90 = lag90 != null && lag90 >= 3 ? price[i] / lag90 - 1 : null;
       const w90 = Math.min(90, i + 1), m90 = sum('min', i, 90), mean7 = sum('m7', i, 90) / w90;
       const sd = Math.sqrt(Math.max(0, sum('m72', i, 90) / w90 - mean7 * mean7));
       const vola = mean7 ? sd / mean7 : null;
       const gi = d0 + i - firstDay, eco90 = ecoPre[gi + 1] - ecoPre[Math.max(gi - 89, d0 - firstDay)];
       const share = eco90 ? m90 / eco90 : null;
       const s30 = sum('st', i, 30), si = s30 >= 10 ? sum('sk', i, 30) / s30 : null;
-      // fiery: a real binge, the 7-day line at 3x the 90-day VWAP and 5+ minutes a day, 5 days running
-      ratio.push(vwap90 && heat[i] >= 5 ? heat[i] / vwap90 : 0);
+      // fiery: a real binge, a 7-day pace at 3x the 90-day average and 5+ minutes a day, 5 days running
+      ratio.push(m90 && pace[i] >= 5 ? pace[i] / (m90 / w90) : 0);
       const fiery = i >= 4 && ratio.slice(-5).every(x => x >= 3);
       // listed: 0.4% of your last 90 days of listening over 3+ weeks; delisted: no plays in 90 days
       const tier = v90 === 0 && i + 1 > 90 ? 'delisted' : eco90 && m90 >= 0.004 * eco90 && weeks >= 3 ? 'listed' : 'otc';
-      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90, heat[i], ret90]);
+      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90, heat[i], ret90, pace[i], songsN[i], daysN[i], part[i]]);
     }
     rowsBy[a] = rows;
   }
@@ -146,7 +166,8 @@ function build(plays, opts = {}) {
       index_weight: r3(genreTotal[genres[a]] ? m90Last(a) / genreTotal[genres[a]] : null, 4),
       latest: {price: r3(last[1]), volume: last[2], vwap_30: r3(last[3]), short_interest_30: r3(last[5]),
                tier: last[6], fiery: last[7], return_30: r3(last[8]), volatility_90: r3(last[9]), market_share_90: r3(last[10], 4),
-               heat: r3(last[12]), return_90: r3(last[13]), days: rows.reduce((k, x) => k + (x[2] > 0 ? 1 : 0), 0)},
+               heat: r3(last[12]), return_90: r3(last[13]), days: rows.reduce((k, x) => k + (x[2] > 0 ? 1 : 0), 0),
+               pace: r3(last[14]), songs_365: last[15], days_365: last[16]},
     };
     if (opts.images && opts.images[a]) art.image = opts.images[a];
     const cc = (opts.countries || {})[a];
@@ -156,7 +177,7 @@ function build(plays, opts = {}) {
     const priceOn = Object.fromEntries(rows.map(x => [x[0], x[1]]));
     for (const [day, title, type] of rel) {   // the release calendar: each drop and how the price moved two weeks later
       const before = priceOn[iso(dayNum(day) - 1)], after = priceOn[iso(dayNum(day) + 14)];
-      calendar.push({day, ticker: art.ticker, title, type, move_14: before >= 0.5 && after != null ? r3(after / before - 1) : null});
+      calendar.push({day, ticker: art.ticker, title, type, move_14: before >= 5 && after != null ? r3(after / before - 1) : null});
     }
     files[art.ticker] = {
       series: rows.map(x => [x[0], r3(x[1]), x[2], r3(x[3]), r3(x[4], 1), r3(x[5]), r3(x[12])]),
@@ -173,7 +194,7 @@ function build(plays, opts = {}) {
       files[art.ticker].songs = list;
       files[art.ticker].song_day = Object.fromEntries(best.map(([d, t]) => [iso(d), numOf.get(t)]));
     }
-    feed.push(...artistNews(art, rows.map(x => x.slice(0, 8)), rel));
+    feed.push(...artistNews(art, rows.map(x => [...x.slice(0, 8), x[17]]), rel));
   }
 
   // indexes: sum of member prices, rebased so 100 = the index's average over every day with listening
@@ -258,7 +279,7 @@ function artistNews(a, rows, releases = []) {
   let runMax = 0, lastAth = null, lastMove = null, lastPlay = rows[0][0], siHigh = false;
   let heard = 0, wasListed = false, lastBoard = null;
   const warm = warmUntil;
-  rows.forEach(([day, price, vol, , , si, tier, fiery], i) => {
+  rows.forEach(([day, price, vol, , , si, tier, fiery, part = price], i) => {
     if (vol && ++heard === 5) add(day, 'ipo', `${a.name} (${t}) starts trading after 5 days in your rotation` + (tier === 'otc' ? ' on the penny-stock board' : ''));
     if (tier === 'listed') wasListed = true;
     if (i) {
@@ -271,8 +292,8 @@ function artistNews(a, rows, releases = []) {
       }
       if (i >= 7 && tier === 'listed' && rows[i - 7][6] === 'otc' && rows.slice(i - 6, i + 1).every(r => r[6] === 'listed')
           && day >= warm && (lastBoard == null || gap(lastBoard, day) >= 90)) { add(day, 'uplist', `${t} uplists to the main board: a steady share of your listening`); lastBoard = day; }
-      if (fiery && !prev[7]) add(day, 'fiery', `${t} enters a fiery run: a binge at 3x its 90-day VWAP`);
-      if (i >= 7 && tier === 'listed' && Math.min(price, rows[i - 7][1]) >= 2 && (lastMove == null || gap(lastMove, day) >= 60)) {
+      if (fiery && !prev[7]) add(day, 'fiery', `${t} enters a fiery run: a binge at 3x its usual pace`);
+      if (i >= 7 && tier === 'listed' && Math.min(price, rows[i - 7][1]) >= 60 && (lastMove == null || gap(lastMove, day) >= 60)) {
         const r7 = price / rows[i - 7][1] - 1;
         if (r7 >= 1.5) { add(day, 'move', `${t} up ${Math.round(r7 * 100)}% this week`); lastMove = day; }
         else if (r7 <= -0.7) { add(day, 'move', `${t} down ${Math.round(-r7 * 100)}% this week`); lastMove = day; }
@@ -281,9 +302,9 @@ function artistNews(a, rows, releases = []) {
       else if (si != null && si < 0.2) siHigh = false;
     }
     if (vol) lastPlay = day;
-    if (price > runMax) {
-      if (i >= 60 && tier === 'listed' && price >= 3 && (lastAth == null || gap(lastAth, day) >= 45)) { add(day, 'ath', `${t} hits an all-time high of ${price.toFixed(1)} minutes a day`); lastAth = day; }
-      runMax = price;
+    if (part > runMax) {   // a new peak in how much you listen (days heard climbs steadily through a first year)
+      if (i >= 60 && tier === 'listed' && part >= 90 && (lastAth == null || gap(lastAth, day) >= 45)) { add(day, 'ath', `${t} hits an all-time high of ${Math.round(price).toLocaleString('en-US')}`); lastAth = day; }
+      runMax = part;
     }
   });
   const days = rows.map(r => r[0]);
@@ -291,7 +312,7 @@ function artistNews(a, rows, releases = []) {
     if (rday < days[0] || rday > days.at(-1)) continue;
     add(rday, 'release', `Earnings day: ${a.name} releases ${title} (${String(kind || 'Album').toLowerCase()})`);
     const i0 = days.indexOf(rday), before = rows[Math.max(0, i0 - 1)][1], ai = i0 + 14;
-    if (i0 >= 0 && ai < rows.length && before >= 0.5) {
+    if (i0 >= 0 && ai < rows.length && before >= 5) {
       const move = rows[ai][1] / before - 1;
       add(days[ai], 'reaction', `${t} is ${move >= 0 ? 'up' : 'down'} ${Math.round(Math.abs(move) * 100)}% two weeks after ${title}`);
     }

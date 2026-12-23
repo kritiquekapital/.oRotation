@@ -156,7 +156,7 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
     ticker = ticker_of.get(name) or auto_ticker(name)
     rows = con.execute("""
         SELECT strftime(day, '%Y-%m-%d'), price, volume, vwap_30, minutes, short_interest_30, tier, fiery,
-               return_30, volatility_90, market_share_90, heat, return_90
+               return_30, volatility_90, market_share_90, heat, return_90, pace, songs_365, days_365, minutes_part
         FROM metrics WHERE artist = ? ORDER BY day""", [name]).fetchall()
     last = rows[-1]
     a = {
@@ -165,7 +165,8 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         "latest": {"price": r(last[1]), "volume": last[2], "vwap_30": r(last[3]),
                    "short_interest_30": r(last[5]), "tier": last[6], "fiery": bool(last[7]),
                    "return_30": r(last[8]), "volatility_90": r(last[9]), "market_share_90": r(last[10], 4),
-                   "heat": r(last[11]), "return_90": r(last[12]), "days": sum(1 for x in rows if x[2])},
+                   "heat": r(last[11]), "return_90": r(last[12]), "days": sum(1 for x in rows if x[2]),
+                   "pace": r(last[13]), "songs_365": last[14], "days_365": last[15]},
     }
     if name in images:
         a["image"] = images[name]
@@ -183,8 +184,8 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         before = price_on.get(str(day0 - timedelta(days=1)))
         after = price_on.get(str(day0 + timedelta(days=14)))
         calendar.append({"day": d, "ticker": ticker, "title": t, "type": k,
-                         "move_14": r(after / before - 1) if before and after is not None and before >= 0.5 else None})
-    feed += news.artist_news(a, [x[:8] for x in rows], rel)
+                         "move_14": r(after / before - 1) if before and after is not None and before >= 5 else None})
+    feed += news.artist_news(a, [x[:8] + (x[16],) for x in rows], rel)
     # day, price, volume, vwap_30, minutes, short interest, heat (the 7-day line)
     out = {
         "series": [[x[0], r(x[1]), x[2], r(x[3]), r(x[4], 1), r(x[5]), r(x[11])] for x in rows],

@@ -49,28 +49,64 @@ SELECT c.artist, c.day,
        ROW_NUMBER() OVER (PARTITION BY c.artist ORDER BY c.day) AS rn
 FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);
 
--- 3. price: a blend of 30, 60 and 90-day exponential moving averages of daily minutes
---    (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)). Listening that comes in binges
---    with weeks off reads as rallies and slow drifts, not a spike and a crash every time.
---    heat: the 7-day EMA (alpha 0.25), the old price, kept as a fast line that shows each binge.
---    Every average starts from zero the day before your first play. Each depends on yesterday's
---    value, so it is a recursive query.
-CREATE OR REPLACE TABLE prices AS
+-- 3. price: two parts that reward two kinds of fan, then two small adjustments.
+--    Minutes (loading up on an artist): your listening pace as a 30-day figure, so 1 minute a day reads
+--      as 30. The pace is 70% a blend of 30, 60 and 90-day exponential moving averages of daily minutes
+--      (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)) and 30% the 365-day EMA, so an
+--      artist you play all year keeps a floor between binges.
+--    Days heard (showing up often): 1 for every day you played the artist in the last 365 days.
+--    Song depth: up to 20% off for one song on repeat, up to 20% on for 30+ different songs in the last
+--      365 days (log scale, about even at 5 songs).
+--    Skips: up to 20% on for never skipping, even at a 25% skip rate, up to 20% off at 50% and over
+--      (last 90 days, once there are 10 starts).
+--    heat: the same formula with the 7-day EMA (alpha 0.25) in place of the pace, a fast line that shows
+--      each binge. pace: the raw 7-day EMA in minutes a day, used for fiery runs and "quiet lately".
+--    Every average starts from zero the day before your first play. Each depends on yesterday's value,
+--    so it is a recursive query.
+CREATE OR REPLACE TABLE ema AS
 WITH RECURSIVE ema AS (
     SELECT artist, rn, day, volume, minutes, starts, skips,
-           0.25 * minutes AS e7, minutes * 2 / 31.0 AS e30, minutes * 2 / 61.0 AS e60, minutes * 2 / 91.0 AS e90
+           0.25 * minutes AS e7, minutes * 2 / 31.0 AS e30, minutes * 2 / 61.0 AS e60, minutes * 2 / 91.0 AS e90,
+           minutes * 2 / 366.0 AS e365
     FROM artist_day WHERE rn = 1
     UNION ALL
     SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips,
            0.25 * a.minutes + 0.75 * e.e7,
            a.minutes * 2 / 31.0 + e.e30 * 29 / 31.0,
            a.minutes * 2 / 61.0 + e.e60 * 59 / 61.0,
-           a.minutes * 2 / 91.0 + e.e90 * 89 / 91.0
+           a.minutes * 2 / 91.0 + e.e90 * 89 / 91.0,
+           a.minutes * 2 / 366.0 + e.e365 * 364 / 366.0
     FROM artist_day a JOIN ema e ON a.artist = e.artist AND a.rn = e.rn + 1
 )
-SELECT artist, rn, day, volume, minutes, starts, skips,
-       0.5 * e30 + 0.3 * e60 + 0.2 * e90 AS price, e7 AS heat
-FROM ema;
+SELECT * FROM ema;
+
+CREATE OR REPLACE TABLE song_depth AS   -- different songs played in each artist's last 365 days
+WITH sd AS (SELECT DISTINCT artist, track, day FROM plays WHERE track IS NOT NULL)
+SELECT a.artist, a.day, COUNT(DISTINCT s.track) AS songs_365
+FROM artist_day a JOIN sd s ON s.artist = a.artist AND s.day BETWEEN a.day - 364 AND a.day
+GROUP BY 1, 2;
+
+CREATE OR REPLACE TABLE prices AS
+WITH win AS (
+    SELECT e.*, COALESCE(d.songs_365, 0) AS songs_365,
+           SUM(CASE WHEN e.volume > 0 THEN 1 ELSE 0 END) OVER y365 AS days_365,
+           SUM(e.starts) OVER y90 AS starts_90, SUM(e.skips) OVER y90 AS skips_90
+    FROM ema e LEFT JOIN song_depth d USING (artist, day)
+    WINDOW y365 AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 364 PRECEDING AND CURRENT ROW),
+           y90  AS (PARTITION BY e.artist ORDER BY e.day ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
+),
+adj AS (
+    SELECT *,
+           (0.8 + 0.4 * LEAST(1.0, LN(GREATEST(songs_365, 1)) / LN(30)))
+         * (CASE WHEN starts_90 >= 10 THEN LEAST(1.2, GREATEST(0.8, 1.2 - 0.8 * skips_90 / starts_90)) ELSE 1.0 END) AS k
+    FROM win
+)
+SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365,
+       (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
+       (30 * e7 + days_365) * k AS heat,
+       30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,
+       e7 AS pace
+FROM adj;
 
 -- 4. The other metrics, all window functions over the price table.
 CREATE OR REPLACE TABLE metrics AS
@@ -86,16 +122,17 @@ w AS (
         -- VWAP (30-day): price weighted by volume
         SUM(p.price * p.volume) OVER m30 / NULLIF(SUM(p.volume) OVER m30, 0)        AS vwap_30,
         SUM(p.price * p.volume) OVER m90 / NULLIF(SUM(p.volume) OVER m90, 0)        AS vwap_90,
-        -- 30 and 90-day returns (left empty when the old price is under 0.1 min a day, so a first play
+        -- 30 and 90-day returns (left empty when the old price is under 3, so a first play
         -- doesn't show a 10,000% move)
-        CASE WHEN LAG(p.price, 30) OVER byday >= 0.1
+        CASE WHEN LAG(p.price, 30) OVER byday >= 3
              THEN p.price / LAG(p.price, 30) OVER byday - 1 END                     AS return_30,
-        CASE WHEN LAG(p.price, 90) OVER byday >= 0.1
+        CASE WHEN LAG(p.price, 90) OVER byday >= 3
              THEN p.price / LAG(p.price, 90) OVER byday - 1 END                     AS return_90,
         -- Volatility: how much your week-to-week listening swings over 90 days (coefficient of variation
         -- of 7-day minutes). Under 1 is a steady fan; 2 and up comes in binges.
         STDDEV_POP(p.minutes_7) OVER m90 / NULLIF(AVG(p.minutes_7) OVER m90, 0)      AS volatility_90,
         SUM(p.minutes) OVER m90                                                      AS minutes_90,
+        AVG(p.minutes) OVER m90                                                      AS avg_minutes_90,
         -- Short interest: share of track starts you skipped over 30 days (needs 10+ starts to count)
         CASE WHEN SUM(p.starts) OVER m30 >= 10
              THEN SUM(p.skips) OVER m30 / SUM(p.starts) OVER m30 END                AS short_interest_30,
@@ -113,12 +150,12 @@ weeks AS (
       ON a.artist = b.artist AND b.day BETWEEN a.day - 89 AND a.day AND b.volume > 0
     GROUP BY a.artist, a.day
 )
-SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.vwap_30, w.return_30, w.return_90, w.volatility_90,
+SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.pace, w.minutes_part, w.songs_365, w.days_365, w.vwap_30, w.return_30, w.return_90, w.volatility_90,
        w.minutes_90 / NULLIF(w.economy_90, 0) AS market_share_90,
        w.minutes_90, w.plays_90, COALESCE(k.weeks_90, 0) AS weeks_90, w.short_interest_30,
-       -- Fiery run: a real binge. Heat (the 7-day line) at least 3x the 90-day VWAP and at least
+       -- Fiery run: a real binge. Your 7-day pace at least 3x your 90-day average and at least
        -- 5 minutes a day, 5 days in a row.
-       MIN(LEAST(w.heat / NULLIF(w.vwap_90, 0), CASE WHEN w.heat >= 5 THEN 99 ELSE 0 END))
+       MIN(LEAST(w.pace / NULLIF(w.avg_minutes_90, 0), CASE WHEN w.pace >= 5 THEN 99 ELSE 0 END))
            OVER (PARTITION BY w.artist ORDER BY w.day ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) >= 3 AS fiery,
        -- Listing tiers scale with how much you listen: listed = at least 0.4% of your last 90 days
        -- of listening, spread over 3+ weeks. Delisted = no plays in 90 days. Everything else trades OTC.
