@@ -1,7 +1,7 @@
 """Build the site's data from the raw Spotify export.
 
-Writes docs/data/market.json (summary, indexes, edges) and one docs/data/artists/<TICKER>.json
-per artist (its daily history), so the page only loads the ticker you open.
+Writes docs/data/market.json (summary, indexes, edges) and each artist's daily history in 16
+gzipped packs, docs/data/packs/NN.json.gz, so the page loads only the pack of the ticker you open.
 
 1. Put the Streaming_History_Audio_*.json files from Spotify's ZIP in data/raw/
    (delete the SAMPLE file when the real data arrives).
@@ -18,7 +18,7 @@ from pathlib import Path
 import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import news, regions
+import etfs as etf_lib, news, regions
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = sorted((ROOT / "data" / "raw").glob("Streaming_History_Audio_*.json"))
@@ -100,6 +100,9 @@ def r(x, n=3):
 
 # Tickers: from artists.csv, else made from the name (letters only, up to 4, made unique).
 used = {t for _, t, _ in info}
+# keep artist tickers clear of the genre and city index tickers (Post Malone would otherwise be POST, the post-punk index)
+used |= {t for t, _, _ in etf_lib.load_list(ROOT)}
+used |= set(INDEX_TICKERS.values()) | set(regions.REGIONS) | {re.sub(r"[^A-Z0-9]", "", g.upper())[:4] for _, _, g in info if g}
 ticker_of = {a: t for a, t, _ in info}
 def auto_ticker(name):
     letters = re.sub(r"[^A-Za-z0-9]", "", name).upper() or "X"
@@ -111,9 +114,15 @@ def auto_ticker(name):
     return t
 
 out_dir = ROOT / "docs" / "data"
-art_dir = out_dir / "artists"
-shutil.rmtree(art_dir, ignore_errors=True)
-art_dir.mkdir(parents=True)
+# Artist files go into PACKS gzipped bundles (docs/data/packs/00.json.gz ...), so the site is a
+# couple dozen files instead of one per artist. app.js finds an artist's pack with the same sum.
+PACKS = 16
+pack_of = lambda t: sum(ord(c) for c in t) % PACKS
+packs = [{} for _ in range(PACKS)]
+shutil.rmtree(out_dir / "artists", ignore_errors=True)   # the old one-file-per-artist layout
+pack_dir = out_dir / "packs"
+shutil.rmtree(pack_dir, ignore_errors=True)
+pack_dir.mkdir(parents=True)
 
 weights = dict(con.execute("SELECT artist, weight FROM index_weights").fetchall())
 images, colors = {}, {}
@@ -145,7 +154,7 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
     ticker = ticker_of.get(name) or auto_ticker(name)
     rows = con.execute("""
         SELECT strftime(day, '%Y-%m-%d'), price, volume, vwap_30, minutes, short_interest_30, tier, fiery,
-               return_30, volatility_90, market_share_90
+               return_30, volatility_90, market_share_90, heat
         FROM metrics WHERE artist = ? ORDER BY day""", [name]).fetchall()
     last = rows[-1]
     a = {
@@ -153,7 +162,8 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         "first_day": rows[0][0], "index_weight": r(weights.get(name), 4),
         "latest": {"price": r(last[1]), "volume": last[2], "vwap_30": r(last[3]),
                    "short_interest_30": r(last[5]), "tier": last[6], "fiery": bool(last[7]),
-                   "return_30": r(last[8]), "volatility_90": r(last[9]), "market_share_90": r(last[10], 4)},
+                   "return_30": r(last[8]), "volatility_90": r(last[9]), "market_share_90": r(last[10], 4),
+                   "heat": r(last[11]), "days": sum(1 for x in rows if x[2])},
     }
     if name in images:
         a["image"] = images[name]
@@ -173,9 +183,9 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         calendar.append({"day": d, "ticker": ticker, "title": t, "type": k,
                          "move_14": r(after / before - 1) if before and after is not None and before >= 0.5 else None})
     feed += news.artist_news(a, [x[:8] for x in rows], rel)
-    # day, price, volume, vwap_30, minutes, short interest
+    # day, price, volume, vwap_30, minutes, short interest, heat (the 7-day line)
     out = {
-        "series": [[d, r(p), v, r(w), r(m, 1), r(si)] for d, p, v, w, m, si, *_ in rows],
+        "series": [[x[0], r(x[1]), x[2], r(x[3]), r(x[4], 1), r(x[5]), r(x[11])] for x in rows],
         "fiery_days": [x[0] for x in rows if x[7]],
         "releases": [{"day": d, "title": t, "type": k} for d, t, k in rel],
     }
@@ -189,7 +199,7 @@ for name, genre in con.execute("""SELECT DISTINCT m.artist, COALESCE(i.genre, 'U
         out["song_day"] = {d: num_of[t] for d, (t, _) in sorted(day_song[name].items())}
     if name in top_tracks:
         out["top_tracks"] = top_tracks[name]
-    (art_dir / f"{ticker}.json").write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    packs[pack_of(ticker)][ticker] = out
 
 indexes = []
 for (idx,) in con.execute("SELECT DISTINCT idx FROM index_day ORDER BY idx = 'Total market' DESC, idx").fetchall():
@@ -217,8 +227,15 @@ economy = con.execute("""SELECT strftime(day, '%Y-%m-%d'), round(SUM(minutes), 1
 feed += news.economy_news(economy)
 # World markets: regional exchanges built from artists' home countries
 region_idx = regions.region_indexes(artists, artist_rows, [d for d, _ in economy], r)
+# ETFs: playlists, Liked Songs and listening-built funds from data/etfs.csv
+etfs = etf_lib.build(ROOT, con, artists, artist_rows, [d for d, _ in economy], r)
+for x in etfs:
+    feed += news.index_news(x, x["series"])
 for x in region_idx:
     feed += news.index_news(x, x["series"])
+for k, pk in enumerate(packs):
+    with gzip.open(pack_dir / f"{k:02d}.json.gz", "wt", encoding="utf-8") as fh:
+        json.dump(pk, fh, ensure_ascii=False, separators=(",", ":"))
 (out_dir / "countries.json").write_text(json.dumps(countries, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 feed.sort(key=lambda e: (e["day"], e["ticker"], e["kind"], e["text"]), reverse=True)
 tick = {a["name"]: a["ticker"] for a in artists}
@@ -229,13 +246,15 @@ edges = con.execute("SELECT a, b, weight FROM edges ORDER BY weight DESC, a, b")
     "economy": economy,
     "indexes": indexes,
     "regions": region_idx,
+    "etfs": etfs,
     "releases": sorted(calendar, key=lambda x: (x["day"], x["ticker"]), reverse=True),
     "artists": artists,
     "edges": [{"a": tick[a], "b": tick[b], "weight": w} for a, b, w in edges],
     "news": feed,
+    "packs": PACKS,
 }, separators=(",", ":")))
 size = (out_dir / "market.json").stat().st_size // 1024
-print(f"{len(artists)} artists, {len(indexes)} indexes, {len(region_idx)} regions, {len(edges)} edges, {len(feed)} news items; market.json {size} KB")
+print(f"{len(artists)} artists, {len(indexes)} indexes, {len(region_idx)} regions, {len(etfs)} ETFs, {len(edges)} edges, {len(feed)} news items; market.json {size} KB")
 
 # the picture that shows when the link is shared (docs/og.png); skipped without Pillow
 try:

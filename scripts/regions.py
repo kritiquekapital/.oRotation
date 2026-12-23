@@ -33,7 +33,7 @@ def load_countries(root):
 def region_indexes(artists, rows_by_name, days, rnd):
     """artists: built artist dicts (with 'country'); rows_by_name: name -> [(day, price, volume, ...)];
     days: every day in the market. Same rules as the genre indexes: the sum of member prices,
-    rebased so the first 30 days with listening average 100, with a 30-day VWAP."""
+    rebased so 100 = the average over every day with listening, with a 30-day VWAP."""
     out = []
     pos = {d: i for i, d in enumerate(days)}
     for t, (city, region, _) in REGIONS.items():
@@ -46,7 +46,7 @@ def region_indexes(artists, rows_by_name, days, rnd):
             for row in rows_by_name[a["name"]]:
                 i = pos[row[0]]
                 cap[i] += row[1] or 0; vol[i] += row[2] or 0; mins[i] += row[4] or 0
-        first = [c for c in cap if c > 0][:30]
+        first = [c for c in cap if c > 0]
         base = (sum(first) / len(first)) if first else 1
         series = []
         for i in range(n):

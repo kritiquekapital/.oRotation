@@ -82,8 +82,14 @@ function build(plays, opts = {}) {
     const d0 = first[a], n = lastDay - d0 + 1, m = per.get(a);
     const vol = new Float64Array(n), min = new Float64Array(n), st = new Float64Array(n), sk = new Float64Array(n);
     for (const [d, c] of m) if (d >= d0 && d <= lastDay) { const i = d - d0; vol[i] = c[0]; min[i] = c[1]; st[i] = c[2]; sk[i] = c[3]; }
-    const price = new Float64Array(n);
-    for (let i = 0; i < n; i++) price[i] = i ? 0.25 * min[i] + 0.75 * price[i - 1] : min[i];
+    // price: 0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90 of daily minutes; heat: the 7-day EMA, which shows binges
+    // (same as scripts/metrics.sql). Every average starts from zero the day before the first play.
+    const price = new Float64Array(n), heat = new Float64Array(n);
+    let e7 = 0, e30 = 0, e60 = 0, e90 = 0;
+    for (let i = 0; i < n; i++) {
+      e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91;
+      price[i] = 0.5 * e30 + 0.3 * e60 + 0.2 * e90; heat[i] = e7;
+    }
     const pre = arr => { const p = new Float64Array(n + 1); for (let i = 0; i < n; i++) p[i + 1] = p[i] + arr[i]; return p; };
     const pv = new Float64Array(n); for (let i = 0; i < n; i++) pv[i] = price[i] * vol[i];
     const P = {vol: pre(vol), min: pre(min), st: pre(st), sk: pre(sk), pv: pre(pv), min2: pre(min.map(x => x * x))};
@@ -105,10 +111,10 @@ function build(plays, opts = {}) {
       const gi = d0 + i - firstDay, eco90 = ecoPre[gi + 1] - ecoPre[Math.max(gi - 89, d0 - firstDay)];
       const share = eco90 ? m90 / eco90 : null;
       const s30 = sum('st', i, 30), si = s30 >= 10 ? sum('sk', i, 30) / s30 : null;
-      ratio.push(vwap90 ? price[i] / vwap90 : null);
+      ratio.push(vwap90 ? heat[i] / vwap90 : null);   // fiery: a binge, the 7-day line at 2x the 90-day VWAP
       const fiery = i >= 4 && ratio.slice(-5).every(x => x != null && x >= 2);
       const tier = v90 === 0 && i + 1 > 90 ? 'delisted' : m90 >= 60 && weeks >= 3 ? 'listed' : 'otc';
-      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90]);
+      rows.push([iso(d0 + i), price[i], vol[i], vwap30, min[i], si, tier, fiery, ret30, vola, share, m90, heat[i]]);
     }
     rowsBy[a] = rows;
   }
@@ -132,7 +138,8 @@ function build(plays, opts = {}) {
       name: a, ticker: tickers[a], genre: genres[a], index: idxT(genres[a]), first_day: rows[0][0],
       index_weight: r3(genreTotal[genres[a]] ? m90Last(a) / genreTotal[genres[a]] : null, 4),
       latest: {price: r3(last[1]), volume: last[2], vwap_30: r3(last[3]), short_interest_30: r3(last[5]),
-               tier: last[6], fiery: last[7], return_30: r3(last[8]), volatility_90: r3(last[9]), market_share_90: r3(last[10], 4)},
+               tier: last[6], fiery: last[7], return_30: r3(last[8]), volatility_90: r3(last[9]), market_share_90: r3(last[10], 4),
+               heat: r3(last[12]), days: rows.reduce((k, x) => k + (x[2] > 0 ? 1 : 0), 0)},
     };
     if (opts.images && opts.images[a]) art.image = opts.images[a];
     const cc = (opts.countries || {})[a];
@@ -145,7 +152,7 @@ function build(plays, opts = {}) {
       calendar.push({day, ticker: art.ticker, title, type, move_14: before >= 0.5 && after != null ? r3(after / before - 1) : null});
     }
     files[art.ticker] = {
-      series: rows.map(x => [x[0], r3(x[1]), x[2], r3(x[3]), r3(x[4], 1), r3(x[5])]),
+      series: rows.map(x => [x[0], r3(x[1]), x[2], r3(x[3]), r3(x[4], 1), r3(x[5]), r3(x[12])]),
       fiery_days: rows.filter(x => x[7]).map(x => x[0]),
       releases: rel.map(([day, title, type]) => ({day, title, type})),
     };
@@ -162,7 +169,8 @@ function build(plays, opts = {}) {
     feed.push(...artistNews(art, rows.map(x => x.slice(0, 8)), rel));
   }
 
-  // indexes: sum of member prices, rebased so the first 30 days with listening average 100
+  // indexes: sum of member prices, rebased so 100 = the index's average over every day with listening
+  // (a first-30-days base blows up when prices are still warming up from zero)
   const groups = {'Total market': names};
   for (const a of names) (groups[genres[a]] = groups[genres[a]] || []).push(a);
   const indexes = [];
@@ -170,7 +178,7 @@ function build(plays, opts = {}) {
   const makeSeries = members => {
     const cap = new Float64Array(N), vol = new Float64Array(N), mins = new Float64Array(N);
     for (const a of members) rowsBy[a].forEach(x => { const i = dayNum(x[0]) - firstDay; cap[i] += x[1]; vol[i] += x[2]; mins[i] += x[4]; });
-    const caps = [...cap].filter(c => c > 0).slice(0, 30);
+    const caps = [...cap].filter(c => c > 0);
     const base = caps.reduce((s, c) => s + c, 0) / (caps.length || 1) || 1;
     const series = [];
     for (let i = 0; i < N; i++) {

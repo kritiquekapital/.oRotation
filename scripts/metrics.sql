@@ -49,17 +49,28 @@ SELECT c.artist, c.day,
        ROW_NUMBER() OVER (PARTITION BY c.artist ORDER BY c.day) AS rn
 FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);
 
--- 3. price: 7-day exponential moving average of daily minutes (alpha = 2 / (7 + 1) = 0.25).
---    An EMA depends on yesterday's value, so it is a recursive query.
+-- 3. price: a blend of 30, 60 and 90-day exponential moving averages of daily minutes
+--    (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)). Listening that comes in binges
+--    with weeks off reads as rallies and slow drifts, not a spike and a crash every time.
+--    heat: the 7-day EMA (alpha 0.25), the old price, kept as a fast line that shows each binge.
+--    Every average starts from zero the day before your first play. Each depends on yesterday's
+--    value, so it is a recursive query.
 CREATE OR REPLACE TABLE prices AS
 WITH RECURSIVE ema AS (
-    SELECT artist, rn, day, volume, minutes, starts, skips, minutes AS price
+    SELECT artist, rn, day, volume, minutes, starts, skips,
+           0.25 * minutes AS e7, minutes * 2 / 31.0 AS e30, minutes * 2 / 61.0 AS e60, minutes * 2 / 91.0 AS e90
     FROM artist_day WHERE rn = 1
     UNION ALL
-    SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips, 0.25 * a.minutes + 0.75 * e.price
+    SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips,
+           0.25 * a.minutes + 0.75 * e.e7,
+           a.minutes * 2 / 31.0 + e.e30 * 29 / 31.0,
+           a.minutes * 2 / 61.0 + e.e60 * 59 / 61.0,
+           a.minutes * 2 / 91.0 + e.e90 * 89 / 91.0
     FROM artist_day a JOIN ema e ON a.artist = e.artist AND a.rn = e.rn + 1
 )
-SELECT * FROM ema;
+SELECT artist, rn, day, volume, minutes, starts, skips,
+       0.5 * e30 + 0.3 * e60 + 0.2 * e90 AS price, e7 AS heat
+FROM ema;
 
 -- 4. The other metrics, all window functions over the price table.
 CREATE OR REPLACE TABLE metrics AS
@@ -94,11 +105,11 @@ weeks AS (
       ON a.artist = b.artist AND b.day BETWEEN a.day - 89 AND a.day AND b.volume > 0
     GROUP BY a.artist, a.day
 )
-SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.vwap_30, w.return_30, w.volatility_90,
+SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.vwap_30, w.return_30, w.volatility_90,
        w.minutes_90 / NULLIF(w.economy_90, 0) AS market_share_90,
        w.minutes_90, w.plays_90, COALESCE(k.weeks_90, 0) AS weeks_90, w.short_interest_30,
-       -- Fiery run: price at least 2x its 90-day VWAP for 5 days in a row
-       MIN(w.price / NULLIF(w.vwap_90, 0)) OVER (PARTITION BY w.artist ORDER BY w.day
+       -- Fiery run: heat (the 7-day line) at least 2x the 90-day VWAP for 5 days in a row: a binge
+       MIN(w.heat / NULLIF(w.vwap_90, 0)) OVER (PARTITION BY w.artist ORDER BY w.day
            ROWS BETWEEN 4 PRECEDING AND CURRENT ROW) >= 2 AS fiery,
        CASE
            WHEN w.plays_90 = 0 AND w.rn > 90                     THEN 'delisted'
@@ -122,8 +133,8 @@ WHERE prev_artist IS NOT NULL AND artist <> prev_artist
 GROUP BY 1, 2;
 
 -- 6. Genre indexes (ETFs) and a total-market index.
---    An index's "cap" is the sum of its members' prices. Its level is that cap rebased so the
---    average of its first 30 days with listening = 100, like a stock index's base period.
+--    An index's "cap" is the sum of its members' prices. Its level is that cap rebased so 100 = its
+--    average over every day with listening. (A first-30-days base blew up while prices warm up from zero.)
 --    artist_info(artist, ticker, genre) comes from data/artists.csv (build.py loads it).
 CREATE OR REPLACE TABLE index_day AS
 WITH tagged AS (
@@ -140,10 +151,7 @@ caps AS (
     FROM tagged GROUP BY day
 ),
 base AS (
-    SELECT idx, AVG(cap) AS base_cap FROM (
-        SELECT idx, cap, ROW_NUMBER() OVER (PARTITION BY idx ORDER BY day) AS k
-        FROM caps WHERE cap > 0
-    ) WHERE k <= 30 GROUP BY idx
+    SELECT idx, AVG(cap) AS base_cap FROM caps WHERE cap > 0 GROUP BY idx
 ),
 levels AS (
     SELECT c.*, 100 * c.cap / b.base_cap AS level

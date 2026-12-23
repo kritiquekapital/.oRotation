@@ -16,7 +16,7 @@ const store = {get: k => { try { return JSON.parse(localStorage.getItem('rot.' +
 const narrow = () => matchMedia('(max-width: 900px)').matches;
 
 let M, cur = null, view = null, idxColor = {}, compare = false, newsMode = 'mine', newsShown = 30;
-let wlKind = 'all', wlSort = store.get('wlSort') || 'default', wlFilter = '', wlQuietOpen = false;
+let wlKind = 'all', wlSort = store.get('wlSort') || 'default', wlFilter = '', wlQuietOpen = false, wlPassOpen = false;
 const cache = {};
 
 // ---------- themes: Trader is the plain terminal with market words; every other theme uses music words and its own look ----------
@@ -70,6 +70,7 @@ const TILES = ('CA 2 0,US 2 1,MX 2 2,CU 3 2,JM 3 3,DO 4 3,PR 5 3,BB 6 3,CO 4 4,V
   .split(',').map(t => { const [c, x, y] = t.split(' '); return {c, x: +x, y: +y}; });
 const regionNames = (() => { try { return new Intl.DisplayNames(['en'], {type: 'region'}); } catch { return null; } })();
 const isRegion = a => !!a && a.kind === 'index' && a.region === true;
+const isEtf = a => !!a && a.kind === 'index' && !!a.etf;
 const countryName = c => (regionNames && regionNames.of(c)) || c;
 const flag = c => /^[A-Z]{2}$/.test(c || '') ? String.fromCodePoint(...[...c].map(ch => 0x1F1E6 + ch.charCodeAt(0) - 65)) : '';
 const SPARE = ['#7fd1c7', '#9ad0ff', '#ffc2a8', '#c7e57a', '#f7a8ff', '#ffe08a', '#a8b4ff'];
@@ -86,6 +87,7 @@ function setColors() {   // trader: a plain palette; music: each genre's own col
     used.add(c); idxColor[x.ticker] = c;
   });
   (M.regions || []).forEach((x, i) => { idxColor[x.ticker] = REGION_COLORS[x.ticker] || SPARE[i % SPARE.length]; });
+  (M.etfs || []).forEach((x, i) => { idxColor[x.ticker] = SPARE[(i + 3) % SPARE.length]; });
 }
 const inkOn = color => {   // dark or white text, whichever reads better on a color
   const s = String(color).trim(); let r, g, b;
@@ -107,7 +109,7 @@ const cssColor = v => { probe.style.color = `var(${v})`; return getComputedStyle
 function loadSiteMarket() {
   return fetch('data/market.json')
     .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(d => { window.Ticker.siteMarket = true; $('own-reset').textContent = 'Back to the main market'; start(d); })
+    .then(d => { window.Ticker.siteMarket = true; $('own-reset').textContent = 'Back to the main market'; start(d, null, SITE); })
     .catch(async () => {
       window.Ticker.siteMarket = false;
       $('own-reset').textContent = 'Back to the sample market';
@@ -130,10 +132,12 @@ function emptyMarket() {
   $('empty-own').addEventListener('click', () => $('own-dlg').showModal());
 }
 
+const SITE = 'real Spotify listening';   // the label of the published market (docs/data)
 function start(data, files, label, who) {
   M = data;
   drawWho(who || null, label);
   for (const k of Object.keys(cache)) delete cache[k];
+  for (const k of Object.keys(packs)) delete packs[k];
   if (files) Object.assign(cache, files);
   idxColor = {}; cur = null; newsMode = 'mine';
   M.byTicker = {};
@@ -141,9 +145,11 @@ function start(data, files, label, who) {
   M.indexes.forEach(x => { x.kind = 'index'; M.byTicker[x.ticker] = x; });
   M.regions = M.regions || [];
   M.regions.forEach(x => { x.kind = 'index'; x.region = true; if (!M.byTicker[x.ticker]) M.byTicker[x.ticker] = x; });
+  M.etfs = M.etfs || [];
+  M.etfs.forEach(x => { x.kind = 'index'; if (!M.byTicker[x.ticker]) M.byTicker[x.ticker] = x; });
   setColors();
   $('asof').textContent = `Data through ${fmtDay(M.as_of)} · ${label || 'sample data: real artists, made-up listening'}`;
-  $('ticker-list').innerHTML = [...M.indexes, ...M.regions, ...M.artists].map(a => `<option value="${esc(a.ticker)} · ${esc(a.name)}">`).join('');
+  $('ticker-list').innerHTML = [...M.indexes, ...M.etfs, ...M.regions, ...M.artists].map(a => `<option value="${esc(a.ticker)} · ${esc(a.name)}">`).join('');
   $('foot').textContent = `${M.artists.length} artists · ${M.indexes.length - 1} genre indexes · ${M.edges.length} connections`;
   setRange(182, false);
   drawEconomy();
@@ -168,8 +174,10 @@ function drawWho(who, label) {
   if (who !== undefined) { if (who !== lastWho) whoHidden = false; lastWho = who; }
   if (label !== undefined) lastLabel = label || '';
   el.classList.toggle('intro', !has);
-  $('who-kick').textContent = has ? 'Random listener' : /random|sample/i.test(lastLabel) || !lastLabel ? 'Sample market' : 'Your listening';
-  $('who-sub').textContent = has ? '' : /random|sample/i.test(lastLabel) || !lastLabel ? 'Real artists, made-up listening. Deal a random listener, or load your own Spotify or Last.fm history.' : 'Loaded in this browser only.';
+  const site = lastLabel === SITE, sample = !site && (/random|sample/i.test(lastLabel) || !lastLabel);
+  $('who-kick').textContent = has ? 'Random listener' : site ? 'Live market' : sample ? 'Sample market' : 'Your listening';
+  $('who-sub').textContent = has ? '' : site ? 'Real listening, one artist per ticker. Deal a random listener, or load your own Spotify or Last.fm history.'
+    : sample ? 'Real artists, made-up listening. Deal a random listener, or load your own Spotify or Last.fm history.' : 'Loaded in this browser only.';
   $('who-traits').innerHTML = has ? lastWho.traits.map(t => `<li><i aria-hidden="true">${esc(t.icon)}</i><span><small>${esc(t.label)}</small>${esc(t.text)}</span></li>`).join('') : '';
   el.hidden = whoHidden || (!has && !narrow());
 }
@@ -191,7 +199,7 @@ async function openTicker(ticker) {
   try { history.replaceState(null, '', '#' + ticker.toLowerCase()); } catch (e) {}
   const L = a.latest, isIdx = a.kind === 'index';
   const weight = a.index_weight == null ? '' : ' · ' + (a.index_weight * 100).toFixed(0) + '%';
-  $('sym').innerHTML = isRegion(a) ? w(`$${esc(a.ticker)} · exchange`, `$${esc(a.ticker)} · region`) : isIdx ? w(`$${esc(a.ticker)} · index`, `$${esc(a.ticker)} · genre`)
+  $('sym').innerHTML = isEtf(a) ? `$${esc(a.ticker)} · ETF` : isRegion(a) ? w(`$${esc(a.ticker)} · exchange`, `$${esc(a.ticker)} · region`) : isIdx ? w(`$${esc(a.ticker)} · index`, `$${esc(a.ticker)} · genre`)
     : `${esc(a.ticker)}<button data-t="${esc(a.index)}" title="${w('Open its genre index', 'Open their genre')}">${w('$' + esc(a.index), esc(a.genre))}${weight}</button>`;
   $('name').textContent = a.name;
   const lead = isIdx ? topOf(a.members) : null;   // a genre's record is its most played artist
@@ -207,7 +215,8 @@ async function openTicker(ticker) {
   const home = !isIdx && a.country ? ` · <span class="flag" aria-hidden="true">${flag(a.country)}</span>${esc(countryName(a.country))}` +
     (a.region && M.byTicker[a.region] ? ` <button class="link" data-t="${esc(a.region)}">${esc(M.byTicker[a.region].city || a.region)}</button>` : '') : '';
   const where = isRegion(a) ? ` · ${a.countries.map(c => `<span class="flag" aria-hidden="true">${flag(c)}</span>`).join('')} ${a.countries.length} ${a.countries.length === 1 ? 'country' : 'countries'}` : '';
-  $('meta').innerHTML = isIdx ? w(`${L.members} active of ${a.members.length} members`, `${L.members} of ${a.members.length} artists playing`) + where + (lead ? ` · ${w('top holding', 'most played')} <button class="link" data-t="${esc(lead.ticker)}">${esc(lead.name)}</button>` : '')
+  const track = isEtf(a) && L.tracking_30 != null ? ` · ${(L.tracking_30 * 100).toFixed(1)}% of ${w('volume', 'your listening')} (30D)` : '';
+  $('meta').innerHTML = isIdx ? w(`${L.members} active of ${a.members.length} members`, `${L.members} of ${a.members.length} artists playing`) + where + track + (lead ? ` · ${w('top holding', 'most played')} <button class="link" data-t="${esc(lead.ticker)}">${esc(lead.name)}</button>` : '')
     : `${esc(a.genre)}${home} · ${w('trading since', 'in your rotation since')} ${esc(fmtDay(a.first_day))}<span class="badge ${esc(L.tier)}">${esc(tierName(L.tier))}</span>${L.fiery ? `<span class="badge">${w('Fiery run', 'On fire')}</span>` : ''}`;
   $('price').innerHTML = esc(num(heat, 2)) + (MUSIC() ? `<span class="unit">${isIdx ? 'heat' : 'min a day'}</span>` : '');
   $('chg').textContent = `${pct(L.return_30)} 30D`;
@@ -223,7 +232,9 @@ async function openTicker(ticker) {
     [w('52-week low', 'Low this year'), num(Math.min(...last365), 2)],
   ];
   const leadBtn = lead ? `<button class="link" data-t="${esc(lead.ticker)}">${esc(MUSIC() ? lead.name : lead.ticker)}</button><small>${num(lead.latest.price, 1)} min/day</small>` : '–';
-  $('stats').innerHTML = kv(isIdx ? [...common, [w('Top holding (by price)', 'Most played'), leadBtn], [w('Members', 'Artists'), a.members.length]] : [
+  const etfRows = isEtf(a) ? [[w('Tracking (30D)', 'Your listening in it (30D)'), L.tracking_30 == null ? '–' : (L.tracking_30 * 100).toFixed(1) + '%'],
+    [w('Biggest holding', 'Biggest holding'), a.members.length ? `<button class="link" data-t="${esc(a.members[0])}">${esc(nameOf(M.byTicker[a.members[0]]))}</button><small>${(a.weights[0] * 100).toFixed(1)}%</small>` : '–']] : [];
+  $('stats').innerHTML = kv(isIdx ? [...common, ...etfRows, [w('Top holding (by price)', 'Most played'), leadBtn], [w('Members', 'Artists'), a.members.length]] : [
     ...common,
     [w('Volatility (90D)', 'Mood swings (90D)'), num(L.volatility_90, 2)],
     [w('Market share (90D)', 'Share of your listening (90D)'), L.market_share_90 == null ? '–' : (L.market_share_90 * 100).toFixed(1) + '%'],
@@ -250,9 +261,10 @@ function drawMembers() {
   if (a.kind !== 'index') { $('members').innerHTML = ''; return; }
   const rows = a.members.map(t => M.byTicker[t]);
   const total = rows.reduce((s, m) => s + (m.latest.market_share_90 || 0), 0) || 1;
-  $('members').innerHTML = `<h3>${w('Holdings', 'Artists in this genre')}</h3><table><thead><tr><th>${w('Ticker', 'Tag')}</th><th>Artist</th><th>${w('Weight', 'Share')}</th><th>30D</th></tr></thead><tbody>` +
+  const wt = a.weights ? Object.fromEntries(a.members.map((t, i) => [t, a.weights[i]])) : null;   // ETFs carry their own weights
+  $('members').innerHTML = `<h3>${a.weights ? 'Holdings' + (a.holdings_listed > a.members.length ? ` <small>${a.members.length} of ${a.holdings_listed} artists are in your market</small>` : '') : w('Holdings', isRegion(a) ? 'Artists here' : 'Artists in this genre')}</h3><table><thead><tr><th>${w('Ticker', 'Tag')}</th><th>Artist</th><th>${w('Weight', 'Share')}</th><th>30D</th></tr></thead><tbody>` +
     rows.map(m => {
-      const share = (m.latest.market_share_90 || 0) / total;
+      const share = wt ? wt[m.ticker] : (m.latest.market_share_90 || 0) / total;
       return `<tr><td><button data-t="${esc(m.ticker)}">${esc(m.ticker)}</button></td><td>${esc(m.name)}</td>` +
         `<td>${(share * 100).toFixed(1)}%<span class="bar" style="width:${(share * 100).toFixed(1)}%;background:${idxColor[m.index] || ''}"></span></td>` +
         `<td class="${cls(m.latest.return_30)}">${pct(m.latest.return_30)}</td></tr>`;
@@ -278,13 +290,14 @@ function wlRows() {
                    chg: (a, b) => (b.latest.return_30 ?? -9) - (a.latest.return_30 ?? -9),
                    default: (a, b) => (b.latest.market_share_90 || 0) - (a.latest.market_share_90 || 0)};
   const idx = wlKind === 'all' || wlKind === 'index' ? M.indexes.filter(match) : [];
+  const etf = wlKind === 'all' || wlKind === 'index' ? M.etfs.filter(match) : [];
   const reg = wlKind === 'all' || wlKind === 'world' ? M.regions.filter(match) : [];
   const art = wlKind === 'all' || wlKind === 'artist' ? M.artists.filter(match).sort(sorters[wlSort] || sorters.default) : [];
-  if (wlSort !== 'default') { idx.sort(sorters[wlSort]); reg.sort(sorters[wlSort]); }
-  return {idx, reg, art};
+  if (wlSort !== 'default') { idx.sort(sorters[wlSort]); reg.sort(sorters[wlSort]); etf.sort(sorters[wlSort]); }
+  return {idx, etf, reg, art};
 }
 function drawWatchlist() {
-  const {idx, reg, art} = wlRows();
+  const {idx, etf, reg, art} = wlRows();
   const row = a => {
     const p = a.kind === 'index' ? a.latest.level : a.latest.price, color = a.kind === 'index' ? idxColor[a.ticker] : idxColor[a.index];
     const reg = isRegion(a);
@@ -295,12 +308,20 @@ function drawWatchlist() {
   };
   // anything at zero right now (not played lately) drops into one folded "Quiet" group at the bottom,
   // so the list doesn't fill with empties; a filter search opens it
-  const quiet = [], loud = list => list.filter(a => ((a.kind === 'index' ? a.latest.level : a.latest.price) || 0) >= 0.005 || (quiet.push(a), false));
-  const I = loud(idx), Rg = loud(reg), Ar = loud(art), open = wlQuietOpen || !!wlFilter;
+  // artists heard on fewer than 5 days drop into their own folded "Passing through" group too
+  const quiet = [], passing = [];
+  const lvl = a => a.kind === 'index' ? a.latest.level : a.latest.heat != null ? a.latest.heat : a.latest.price;
+  const loud = list => list.filter(a => {
+    if (a.kind !== 'index' && a.latest.days != null && a.latest.days < 5) { passing.push(a); return false; }
+    return (lvl(a) || 0) >= 0.05 || (quiet.push(a), false);
+  });
+  const I = loud(idx), E = loud(etf), Rg = loud(reg), Ar = loud(art), open = wlQuietOpen || !!wlFilter, popen = wlPassOpen || !!wlFilter;
   $('wl').innerHTML = ((I.length ? `<li class="sec" aria-hidden="true">${w('Indexes', 'Genres')}</li>` + I.map(row).join('') : '') +
+    (E.length ? `<li class="sec" aria-hidden="true">ETFs</li>` + E.map(row).join('') : '') +
     (Rg.length ? `<li class="sec" aria-hidden="true">${w('World exchanges', 'Around the world')}</li>` + Rg.map(row).join('') : '') +
     (Ar.length ? `<li class="sec" aria-hidden="true">${w('Artists', 'Artists')} · ${Ar.length}</li>` + Ar.map(row).join('') : '') +
-    (quiet.length ? `<li class="sec quiet-sec"><button class="quiet-tog" aria-expanded="${open}">${open ? '▾' : '▸'} ${w('Not trading now', 'Quiet lately')} · ${quiet.length}</button></li>` + (open ? quiet.map(row).join('') : '') : '')) ||
+    (quiet.length ? `<li class="sec quiet-sec"><button class="quiet-tog" aria-expanded="${open}">${open ? '▾' : '▸'} ${w('Not trading now', 'Quiet lately')} · ${quiet.length}</button></li>` + (open ? quiet.map(row).join('') : '') : '') +
+    (passing.length ? `<li class="sec quiet-sec"><button class="quiet-tog" data-pass aria-expanded="${popen}">${popen ? '▾' : '▸'} ${w('Thinly traded', 'Passing through')} · ${passing.length}</button></li>` + (popen ? passing.map(row).join('') : '') : '')) ||
     '<li class="sec">No matches</li>';
   markSelected();
 }
@@ -427,12 +448,26 @@ const nShown = () => narrow() ? 1 : nCharts;   // phones show one chart (overlay
 const shownPanes = () => panes.slice(0, nShown());
 const saveCharts = () => { const kept = panes.slice(0, nCharts); store.set('charts', {n: nCharts, split: nCharts > 1, t: kept.map(p => p.data ? p.data.meta.ticker : null), ov: kept.map(p => p.overlays.map(o => o.meta.ticker))}); };
 
+// The published market keeps artists in M.packs gzipped bundles; an artist's pack is the sum of its ticker's
+// character codes (same rule as scripts/build.py). Each pack is fetched once.
+const packs = {};
+function loadPack(ticker) {
+  const k = [...ticker].reduce((n, c) => n + c.charCodeAt(0), 0) % M.packs;
+  return packs[k] = packs[k] || (async () => {
+    const r = await fetch(`data/packs/${String(k).padStart(2, '0')}.json.gz`);
+    if (!r.ok) throw new Error(`pack ${k}: ${r.status}`);
+    let bytes = new Uint8Array(await r.arrayBuffer());
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    return JSON.parse(new TextDecoder().decode(bytes));
+  })();
+}
 async function loadTicker(ticker) {
   const a = M.byTicker[ticker];
   if (!a) return null;
   let series = a.series, fiery = [], releases = [], songs = [], songDay = {};
   if (a.kind === 'artist') {
-    if (!cache[ticker]) cache[ticker] = await fetch(`data/artists/${encodeURIComponent(ticker)}.json`).then(r => r.json());
+    if (!cache[ticker]) cache[ticker] = M.packs ? (await loadPack(ticker))[ticker] : await fetch(`data/artists/${encodeURIComponent(ticker)}.json`).then(r => r.json());
+    if (!cache[ticker]) return null;
     ({series, fiery_days: fiery, releases} = cache[ticker]);
     songs = cache[ticker].songs || []; songDay = cache[ticker].song_day || {};
   }
@@ -1030,7 +1065,8 @@ function drawChart(p, hoverDay) {
     if ((o.meta.kind === 'index') !== isIdx) { const k = S.findIndex((r, i) => r[1] > 0 && vals[i] > 0); f = k < 0 ? 1 : S[k][1] / vals[k]; }
     return {...o, vals: vals.map(v => v == null ? null : v * f), rebased: f !== 1};
   });
-  const allP = S.map(r => Math.max(r[1] || 0, r[3] || 0)).concat(...ovs.map(o => o.vals.filter(v => v != null)));
+  const pTop = Math.max(...S.map(r => Math.max(r[1] || 0, r[3] || 0)), 0.1);
+  const allP = S.map(r => Math.max(r[1] || 0, r[3] || 0, Math.min(r[6] || 0, pTop * 1.6))).concat(...ovs.map(o => o.vals.filter(v => v != null)));   // heat may stretch the scale a little, then clips
   let maxP = Math.max(...allP, 0.1);
   let minP = isIdx ? Math.min(...S.map(r => r[1]), ...ovs.flatMap(o => o.vals.filter(v => v != null))) : 0;
   const pad = (maxP - minP) * 0.08; maxP += pad; if (isIdx) minP = Math.max(0, minP - pad);
@@ -1100,6 +1136,12 @@ function drawChart(p, hoverDay) {
   let on = false;
   S.forEach((r, i) => { if (i >= k || r[3] == null) { on = false; return; } on ? g.lineTo(x(i), y(r[3])) : g.moveTo(x(i), y(r[3])); on = true; });
   g.stroke(); g.setLineDash([]);
+  // heat: the 7-day line under the price, so each binge still shows as a bump
+  if (S.length && S[0].length > 6) {
+    g.save(); g.strokeStyle = c.up; g.globalAlpha = 0.38; g.lineWidth = 1; g.beginPath(); on = false;
+    S.forEach((r, i) => { if (i >= k || r[6] == null) { on = false; return; } const yy = y(Math.min(maxP, r[6])); on ? g.lineTo(x(i), yy) : g.moveTo(x(i), yy); on = true; });
+    g.stroke(); g.restore();
+  }
   // overlays: one line each in its own color
   ovs.forEach(o => {
     g.strokeStyle = o.color; g.lineWidth = 1.8; g.lineJoin = 'round';
@@ -1430,7 +1472,7 @@ function toggleOv(open) {
 }
 function pickOv(v) {
   v = v.trim().toLowerCase().replace(/^\$/, ''); if (!v) return;
-  const all = [...M.indexes, ...M.regions, ...M.artists], t = v.split(' · ')[0];
+  const all = [...M.indexes, ...M.etfs, ...M.regions, ...M.artists], t = v.split(' · ')[0];
   const hit = all.find(a => a.ticker.toLowerCase() === t) || all.find(a => a.name.toLowerCase() === v) || all.find(a => a.name.toLowerCase().startsWith(v)) || all.find(a => a.name.toLowerCase().includes(v));
   if (hit) addOverlay(hit.ticker).then(() => { $('ov-q').value = ''; drawOvSuggest(); });
 }
@@ -1894,7 +1936,7 @@ document.querySelectorAll('.wl-cols [data-sort]').forEach(b => b.addEventListene
   wlSort = wlSort === b.dataset.sort ? 'default' : b.dataset.sort; store.set('wlSort', wlSort); drawWatchlist();
 }));
 $('wl-filter').addEventListener('input', e => { wlFilter = e.target.value.trim(); drawWatchlist(); });
-$('wl').addEventListener('click', e => { if (e.target.closest('.quiet-tog')) { wlQuietOpen = !wlQuietOpen; drawWatchlist(); } });
+$('wl').addEventListener('click', e => { const q = e.target.closest('.quiet-tog'); if (q) { if (q.hasAttribute('data-pass')) wlPassOpen = !wlPassOpen; else wlQuietOpen = !wlQuietOpen; drawWatchlist(); } });
 $('wl').addEventListener('click', e => { const li = e.target.closest('li[data-t]'); if (li) openTicker(li.dataset.t); });
 $('wl').addEventListener('keydown', e => {
   const items = [...$('wl').querySelectorAll('li[data-t]')], i = items.findIndex(li => li.dataset.t === cur?.meta.ticker);
@@ -2156,7 +2198,7 @@ layoutBoard();
 function search(v) {
   v = v.trim().toLowerCase().replace(/^\$/, '');
   if (!v) return;
-  const all = [...M.indexes, ...M.regions, ...M.artists];
+  const all = [...M.indexes, ...M.etfs, ...M.regions, ...M.artists];
   const t = v.split(' · ')[0];
   const hit = all.find(a => a.ticker.toLowerCase() === t) || all.find(a => a.name.toLowerCase() === v)
     || all.find(a => a.name.toLowerCase().startsWith(v)) || all.find(a => a.name.toLowerCase().includes(v))
