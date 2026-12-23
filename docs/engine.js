@@ -203,11 +203,11 @@ function build(plays, opts = {}) {
   for (const a of names) (groups[genres[a]] = groups[genres[a]] || []).push(a);
   const indexes = [];
   const order = ['Total market', ...Object.keys(groups).filter(g => g !== 'Total market').sort()];
-  const makeSeries = members => {
+  const makeSeries = (members, fixedBase = null) => {
     const cap = new Float64Array(N), vol = new Float64Array(N), mins = new Float64Array(N);
     for (const a of members) rowsBy[a].forEach(x => { const i = dayNum(x[0]) - firstDay; cap[i] += x[1]; vol[i] += x[2]; mins[i] += x[4]; });
     const caps = [...cap].filter(c => c > 0);
-    const base = caps.reduce((s, c) => s + c, 0) / (caps.length || 1) || 1;
+    const base = fixedBase || caps.reduce((s, c) => s + c, 0) / (caps.length || 1) || 1;
     const series = [];
     for (let i = 0; i < N; i++) {
       const level = 100 * cap[i] / base;
@@ -231,12 +231,16 @@ function build(plays, opts = {}) {
     feed.push(...indexNews(x, series));
   }
   function artistsBy(t) { return artists.find(a => a.ticker === t); }
-  // world markets: artists with a known home country roll up into regional exchanges
+  // world markets: artists with a known home country roll up into regional exchanges, all on one scale
+  // where 1,000 = the whole market's average (same as scripts/regions.py), so a level shows size too
   const regions = [];
+  const mktCap = new Float64Array(N);
+  for (const a of names) rowsBy[a].forEach(x => { mktCap[dayNum(x[0]) - firstDay] += x[1]; });
+  const liveCaps = [...mktCap].filter(c => c > 0), regionBase = liveCaps.length ? liveCaps.reduce((s, c) => s + c, 0) / liveCaps.length / 10 : 1;
   for (const [t, [city, region]] of Object.entries(REGIONS)) {
     const members = artists.filter(a => a.region === t);
     if (!members.length) continue;
-    const series = makeSeries(members.map(a => a.name));
+    const series = makeSeries(members.map(a => a.name), regionBase);
     const lastL = series.at(-1)[1], lag = series.length > 30 ? series.at(-31)[1] : null;
     const x = {name: `${city} · ${region}`, genre: region, city, ticker: t, region: true,
                countries: [...new Set(members.map(a => a.country))].sort(),

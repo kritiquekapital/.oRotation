@@ -32,10 +32,17 @@ def load_countries(root):
 
 def region_indexes(artists, rows_by_name, days, rnd):
     """artists: built artist dicts (with 'country'); rows_by_name: name -> [(day, price, volume, ...)];
-    days: every day in the market. Same rules as the genre indexes: the sum of member prices,
-    rebased so 100 = the average over every day with listening, with a 30-day VWAP."""
+    days: every day in the market. Each exchange is the sum of its members' prices on one shared scale,
+    where 1,000 = your whole market's average over every day with listening. So a region's level shows
+    its size as well as its direction: a region with a handful of plays sits near zero. 30-day VWAP too."""
     out = []
     pos = {d: i for i, d in enumerate(days)}
+    total = [0.0] * len(days)
+    for rows in rows_by_name.values():
+        for row in rows:
+            total[pos[row[0]]] += row[1] or 0
+    live = [c for c in total if c > 0]
+    base = (sum(live) / len(live) / 10) if live else 1   # level 1,000 = the whole market's average
     for t, (city, region, _) in REGIONS.items():
         members = [a for a in artists if REGION_OF.get(a.get("country")) == t]
         if not members:
@@ -46,8 +53,6 @@ def region_indexes(artists, rows_by_name, days, rnd):
             for row in rows_by_name[a["name"]]:
                 i = pos[row[0]]
                 cap[i] += row[1] or 0; vol[i] += row[2] or 0; mins[i] += row[4] or 0
-        first = [c for c in cap if c > 0]
-        base = (sum(first) / len(first)) if first else 1
         series = []
         for i in range(n):
             lv = 100 * cap[i] / base

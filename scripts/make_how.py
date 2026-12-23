@@ -42,7 +42,7 @@ for key, title, text in EXPLAIN:
     body.append(f'<section id="s{key}"><h2>{html.escape(title)}</h2><p>{html.escape(text)}</p>{code(sections[key], "sql")}</section>')
 fn = re.search(r"(?ms)^def region_indexes.*?(?=^\S|\Z)", regions_py)
 body.append('<section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into nine regional exchanges. '
-            'A regional index follows the same rules as a genre index. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors\' own data.</p>'
+            'A regional index adds up its members\' prices like a genre index, but every region shares one scale where 1,000 = your whole market\'s average, so its level shows how big the region is as well as which way it\'s moving. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors\' own data.</p>'
             + code(fn.group(0).rstrip() if fn else "", "py") + '</section>')
 toc = "".join(f'<li><a href="#s{k}">{html.escape(t)}</a></li>' for k, t, _ in EXPLAIN if k in sections) + '<li><a href="#regions">World markets</a></li>'
 

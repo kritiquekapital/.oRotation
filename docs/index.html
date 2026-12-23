@@ -287,8 +287,9 @@
     <div>
       <h3>Spotify export</h3>
       <p class="meta">Request your Extended streaming history from Spotify's Account Privacy page, then drop the ZIP (or its JSON files) here.</p>
+      <p class="meta">For genres and the world map, add an artists.csv (artist,genre) and an artist_countries.csv (artist,country) with the same drop. They stay in your browser too.</p>
       <label class="drop" id="drop">
-        <input id="files" type="file" accept=".zip,.json,application/zip,application/json" multiple>
+        <input id="files" type="file" accept=".zip,.json,.gz,.csv,application/zip,application/json,application/gzip,text/csv" multiple>
         <span>Choose or drop files</span>
       </label>
     </div>

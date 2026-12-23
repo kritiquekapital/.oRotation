@@ -181,9 +181,42 @@ function loadScript(src) {
 const isHistoryName = n => /(Streaming_History_Audio|endsong|StreamingHistory_music|StreamingHistory\d)[^/]*\.json$/i.test(n);
 
 let zipNote = '';
+// Optional tag files you can drop in with your history, read only in this browser:
+// artists.csv (artist,genre or artist,ticker,genre) and artist_countries.csv (artist,country, two-letter codes)
+let tagGenres = {}, tagCountries = {}, tagTickers = {};
+function csvRows(text) {
+  const rows = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const cells = []; let cur = '', q = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+      else if (ch === '"') q = true; else if (ch === ',') { cells.push(cur); cur = ''; } else cur += ch;
+    }
+    cells.push(cur); rows.push(cells.map(c => c.trim()));
+  }
+  return rows;
+}
+function readTags(text) {
+  const [head, ...rows] = csvRows(text), h = (head || []).map(x => x.toLowerCase());
+  const ai = h.indexOf('artist'), gi = h.indexOf('genre'), ci = h.indexOf('country'), ti = h.indexOf('ticker');
+  if (ai < 0) return 0;
+  let n = 0;
+  for (const r of rows) {
+    const a = r[ai]; if (!a) continue;
+    if (gi >= 0 && r[gi]) { tagGenres[a] = r[gi]; n++; }
+    if (ci >= 0 && /^[A-Za-z]{2}$/.test(r[ci] || '')) { tagCountries[a] = r[ci].toUpperCase(); n++; }
+    if (ti >= 0 && /^[A-Z0-9]{1,5}$/.test(r[ti] || '')) tagTickers[a] = r[ti];
+  }
+  return n;
+}
+const gunzip = async f => new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).text();
 async function readFiles(list) {
-  const texts = []; zipNote = '';
+  const texts = []; zipNote = ''; tagGenres = {}; tagCountries = {}; tagTickers = {};
   for (const f of list) {
+    if (/\.csv$/i.test(f.name)) { readTags(await f.text()); continue; }
+    if (/\.json\.gz$/i.test(f.name) && /plays/i.test(f.name)) { try { texts.push(await gunzip(f)); } catch { /* not gzip */ } continue; }
     if (/\.zip$/i.test(f.name) || f.type.includes('zip')) {
       status('Opening the ZIP…');
       await loadScript(JSZIP);
@@ -191,6 +224,7 @@ async function readFiles(list) {
       const all = Object.values(zip.files).filter(e => !e.dir), entries = all.filter(e => isHistoryName(e.name));
       if (!entries.length) zipNote = `That ZIP has ${all.length} files but none of Spotify's listening history files. Look for a ZIP with Streaming_History_Audio files in it.`;
       for (const [i, e] of entries.entries()) { status(`Reading ${i + 1} of ${entries.length} history files…`); texts.push(await e.async('string')); }
+      for (const e of all.filter(e => /\.csv$/i.test(e.name))) readTags(await e.async('string'));
     } else if (/\.json$/i.test(f.name)) {
       texts.push(await f.text());
     }
@@ -219,7 +253,8 @@ function fromAccountData(list) {
 async function show(plays, label, genres = {}, viaLastfm = false, tickers = {}) {
   status(`Building your market from ${plays.length.toLocaleString()} plays…`);
   await new Promise(r => setTimeout(r, 30));
-  const {market, files} = E.build(plays, {genres, tickers, countries, indexTickers: {'Untagged': 'MISC', 'Other': 'OTHR'}});
+  const {market, files} = E.build(plays, {genres: {...genres, ...tagGenres}, tickers: {...tickers, ...tagTickers}, countries: {...countries, ...tagCountries},
+    indexTickers: {'Untagged': 'MISC', 'Other': 'OTHR'}});
   if (!market.artists.length) { status('No music plays found in those files.'); return null; }
   window.Ticker.load(market, files, label);
   $('own-reset').hidden = false;
@@ -237,9 +272,10 @@ async function onFiles(list) {
     if (!plays.length) { status(zipNote || 'Those files had no listening history. Look for Streaming_History_Audio files in the ZIP.'); return; }
     spotifyPlays = plays;
     const market = await show(plays, 'your Spotify export');
-    const key = $('lfm-key').value.trim();
+    const key = $('lfm-key').value.trim(), tagged = Object.keys(tagGenres).length;
     if (market && key && $('lfm-tags').checked) await show(plays, 'your Spotify export', await genresFor(market.artists, '', key), true);
-    else if (market) status($('own-status').textContent + ' Add a Last.fm API key to sort artists into genre indexes.');
+    else if (market && tagged) status($('own-status').textContent + ` Genres for ${tagged} artists and home countries for ${Object.keys(tagCountries).length} came from your tag files.`);
+    else if (market) status($('own-status').textContent + ' Add a Last.fm API key, or drop in an artists.csv with artist,genre, to sort artists into genre indexes.');
   } catch (e) { status(`Couldn't read those files: ${e.message}`); }
 }
 $('files').addEventListener('change', e => onFiles(e.target.files));

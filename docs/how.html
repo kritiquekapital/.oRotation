@@ -125,6 +125,7 @@ adj AS (
 SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365,
        (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
        (30 * e7 + days_365) * k AS heat,
+       30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,
        e7 AS pace
 FROM adj;</code></pre></section><section id="s4"><h2>Every other metric</h2><p>These are window functions: each row looks back over the 30 or 90 days before it. VWAP is price weighted by plays. The 30 and 90-day returns are left empty when the old price is under 3, so a near-zero start doesn&#x27;t print a 10,000% gain. Volatility is how much your week-to-week minutes swing compared with their average: under 1 is a steady fan, 2 and up comes in binges. Market share is your minutes on an artist over all your minutes. Short interest is skips over starts, once there are 10 starts. Listing tiers scale with how much you listen: an artist is listed once it has 0.4% of your last 90 days of listening, spread over 3 or more weeks. A fiery run is a real binge: a 7-day pace at least 3 times the 90-day average and at least 5 minutes a day, 5 days running.</p><pre><code><span class="c">-- 4. The other metrics, all window functions over the price table.</span>
 CREATE OR REPLACE TABLE metrics AS
@@ -168,7 +169,7 @@ weeks AS (
       ON a.artist = b.artist AND b.day BETWEEN a.day - 89 AND a.day AND b.volume &gt; 0
     GROUP BY a.artist, a.day
 )
-SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.pace, w.songs_365, w.days_365, w.vwap_30, w.return_30, w.return_90, w.volatility_90,
+SELECT w.artist, w.day, w.volume, w.minutes, w.price, w.heat, w.pace, w.minutes_part, w.songs_365, w.days_365, w.vwap_30, w.return_30, w.return_90, w.volatility_90,
        w.minutes_90 / NULLIF(w.economy_90, 0) AS market_share_90,
        w.minutes_90, w.plays_90, COALESCE(k.weeks_90, 0) AS weeks_90, w.short_interest_30,
        <span class="c">-- Fiery run: a real binge. Your 7-day pace at least 3x your 90-day average and at least</span>
@@ -228,12 +229,19 @@ CREATE OR REPLACE TABLE index_weights AS
 WITH last AS (SELECT MAX(day) AS day FROM metrics)
 SELECT m.artist, COALESCE(i.genre, &#x27;Untagged&#x27;) AS genre,
        m.minutes_90 / NULLIF(SUM(m.minutes_90) OVER (PARTITION BY COALESCE(i.genre, &#x27;Untagged&#x27;)), 0) AS weight
-FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</code></pre></section><section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into nine regional exchanges. A regional index follows the same rules as a genre index. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors' own data.</p><pre><code>def region_indexes(artists, rows_by_name, days, rnd):
+FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</code></pre></section><section id="regions"><h2>World markets</h2><p>Each artist has a home country, and countries roll up into nine regional exchanges. A regional index adds up its members' prices like a genre index, but every region shares one scale where 1,000 = your whole market's average, so its level shows how big the region is as well as which way it's moving. This part runs in Python (scripts/regions.py) after the SQL, and the same steps run in the browser for visitors' own data.</p><pre><code>def region_indexes(artists, rows_by_name, days, rnd):
     <span class="c">&quot;&quot;&quot;artists: built artist dicts (with &#x27;country&#x27;); rows_by_name: name -&gt; [(day, price, volume, ...)];
-    days: every day in the market. Same rules as the genre indexes: the sum of member prices,
-    rebased so 100 = the average over every day with listening, with a 30-day VWAP.&quot;&quot;&quot;</span>
+    days: every day in the market. Each exchange is the sum of its members&#x27; prices on one shared scale,
+    where 1,000 = your whole market&#x27;s average over every day with listening. So a region&#x27;s level shows
+    its size as well as its direction: a region with a handful of plays sits near zero. 30-day VWAP too.&quot;&quot;&quot;</span>
     out = []
     pos = {d: i for i, d in enumerate(days)}
+    total = [0.0] * len(days)
+    for rows in rows_by_name.values():
+        for row in rows:
+            total[pos[row[0]]] += row[1] or 0
+    live = [c for c in total if c &gt; 0]
+    base = (sum(live) / len(live) / 10) if live else 1   # level 1,000 = the whole market&#x27;s average
     for t, (city, region, _) in REGIONS.items():
         members = [a for a in artists if REGION_OF.get(a.get(&quot;country&quot;)) == t]
         if not members:
@@ -244,8 +252,6 @@ FROM metrics m JOIN last USING (day) LEFT JOIN artist_info i USING (artist);</co
             for row in rows_by_name[a[&quot;name&quot;]]:
                 i = pos[row[0]]
                 cap[i] += row[1] or 0; vol[i] += row[2] or 0; mins[i] += row[4] or 0
-        first = [c for c in cap if c &gt; 0]
-        base = (sum(first) / len(first)) if first else 1
         series = []
         for i in range(n):
             lv = 100 * cap[i] / base
