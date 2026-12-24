@@ -63,7 +63,7 @@ const NEAR = {
 };
 const lowerGenre = g => /^(Pop|Rock|Indie|Country|Electronic|Hip-hop|Hyperpop|Reggae|Jazz & classical)$/.test(g) ? g.toLowerCase() : g;
 async function randomListener() {
-  const s = await readSample(), A = await sampleArtists();
+  const s = await readSample(), A = await sampleArtists(), real = await realTypes();
   const R = Math.random, rnd = (a, b) => a + R() * (b - a), pick = arr => arr[Math.floor(R() * arr.length)];
   const shuffle = arr => arr.map(x => [R(), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
   const DAY = 864e5, t0 = Math.min(...s.plays.slice(0, 50).map(p => p.t)), t1 = s.plays[s.plays.length - 1].t;
@@ -71,9 +71,17 @@ async function randomListener() {
   const genres = [...new Set(A.map(a => a.genre))].filter(g => A.some(a => a.genre === g && a.songs.length));
   const near = g => (NEAR[g] || []).filter(x => genres.includes(x));
 
+  // 0. once 10+ visitors have shared, most presses start from a real listener's type
+  const STYLES = ['daily', 'binger', 'mixed'], TIMES = ['night owl', 'early bird', 'daytime', 'evening'];
+  let seed = null;
+  if (real && real.total >= 10 && Array.isArray(real.types) && real.types.length && R() < 0.6) {
+    const list = real.types.filter(t => t && STYLES.includes(t.style) && t.n > 0), sum = list.reduce((x, t) => x + t.n, 0);
+    let r = R() * sum; for (const t of list) if ((r -= t.n) <= 0) { seed = t; break; }
+  }
   // 1. home base, 2. neighbors, everything else is far away
-  const home = [pick(genres)];
-  if (R() < 0.5 && near(home[0]).length) home.push(pick(near(home[0])));
+  const seedHome = seed ? [seed.home1, seed.home2].filter(g => g && genres.includes(g)) : [];
+  const home = seedHome.length ? seedHome : [pick(genres)];
+  if (!seedHome.length && R() < 0.5 && near(home[0]).length) home.push(pick(near(home[0])));
   const nb = shuffle([...new Set(home.flatMap(near))].filter(g => !home.includes(g))).slice(0, 2 + Math.floor(R() * 2));
   const far = genres.filter(g => !home.includes(g) && !nb.includes(g));
   const gw = {};
@@ -82,32 +90,43 @@ async function randomListener() {
   // artists: bigger names (earlier in each genre's list) are more likely to be played; far genres are mostly never found
   const rank = {}; A.forEach(a => { rank[a.genre] = (rank[a.genre] || 0); a._r = rank[a.genre]++; });
   const pool = A.filter(a => a.songs.length && (gw[a.genre] > 0.5 || R() < 0.35));
-  const level = new Map(pool.map(a => [a, gw[a.genre] * rnd(0.3, 1.7) / (a._r + 1) ** 0.6]));
+  const level = new Map(pool.map(a => [a, gw[a.genre] * rnd(0.3, 1.7) / (a._r + 1) ** 0.45]));
 
   // 3. comfort artists: three or four from home, steady near the top the whole time
   const comfort = shuffle(pool.filter(a => home.includes(a.genre))).slice(0, 3 + Math.floor(R() * 2));
   const topLevel = Math.max(...level.values());
-  comfort.forEach(a => level.set(a, Math.max(level.get(a), topLevel) * rnd(0.9, 1.4)));
+  comfort.forEach(a => level.set(a, Math.max(level.get(a), topLevel * rnd(0.55, 0.95))));   // favorites, but spread out like a real library
   // 4. the stan surprise: one artist (sometimes two) from far away, played as hard as the favorites
   const stanPool = A.filter(a => a.songs.length && far.includes(a.genre) && a._r < 4);
   const stans = shuffle(stanPool).slice(0, R() < 0.3 ? 2 : 1);
-  stans.forEach(a => { if (!level.has(a)) pool.push(a); level.set(a, topLevel * rnd(1.0, 1.5)); });
+  stans.forEach(a => { if (!level.has(a)) pool.push(a); level.set(a, topLevel * rnd(0.6, 1.0)); });
   // 5. a phase: a genre they dive into for a few months, then drop
   const phaseG = pick(far.filter(g => !stans.some(a => a.genre === g)).concat(nb.slice(0, 1)));
   const pStart = 30 + Math.floor(R() * Math.max(1, days - 200)), pLen = 60 + Math.floor(R() * 90);
   const phaseArtists = shuffle(A.filter(a => a.genre === phaseG && a.songs.length && a._r < 5)).slice(0, 3);
   phaseArtists.forEach(a => { if (!level.has(a)) { pool.push(a); level.set(a, 0); } });
   const phaseBoost = d => d < pStart - 20 || d > pStart + pLen + 30 ? 0 : Math.min(1, (d - pStart + 20) / 20, (pStart + pLen + 30 - d) / 30);
+  // no single artist takes more than about 4% of a year's plays, so prices land on the same scale as a real library
+  { const cap = (seed?.breadth === 'explorer' ? rnd(0.015, 0.025) : seed?.breadth === 'loyal' ? rnd(0.05, 0.07) : rnd(0.03, 0.045)) * [...level.values()].reduce((x, y) => x + y, 0); for (const [a, v] of level) if (v > cap) level.set(a, cap); }
   // 6. habits: one seasonal artist, some new finds, a few dropped
   const seasonal = pick(pool.filter(a => !comfort.includes(a) && !stans.includes(a) && !phaseArtists.includes(a) && gw[a.genre] > 0.5)) || null;
   const peak = Math.floor(R() * 365);
 
+  // 7. listening style: a little of everyone every day, big sessions on a few artists, or a mix
+  const style = seed ? seed.style : pick(['daily', 'binger', 'mixed', 'mixed']);
+  const time = seed && TIMES.includes(seed.time) ? seed.time : null;   // when their day's listening starts
+  const startHour = () => time === 'night owl' ? 20 + Math.floor(R() * 6) : time === 'early bird' ? 5 + Math.floor(R() * 4)
+    : time === 'daytime' ? 9 + Math.floor(R() * 6) : time === 'evening' ? 16 + Math.floor(R() * 5) : 7 + Math.floor(R() * 15);
+  // 8. genre weeks: every few weeks a genre they like takes over for several days (sector drift on the indexes)
+  const spells = [];
+  for (let d = Math.floor(rnd(10, 40)); d < days; d += Math.floor(rnd(20, 45))) spells.push({g: pick(R() < 0.6 ? home.concat(nb) : genres), from: d, to: d + Math.floor(rnd(4, 11)), x: rnd(1.6, 2.6)});
+  const spellX = (g, d) => spells.reduce((x, p) => x * (p.g === g && d >= p.from && d <= p.to ? p.x : 1), 1);
   const arts = pool.map(a => {
     const base = level.get(a), rel = (s.releases[a.name] || []).map(([d]) => Math.round((Date.parse(d) - t0) / DAY));
     let shape;
     if (comfort.includes(a)) shape = d => base * (1 + 0.25 * Math.sin(d / rnd(40, 90)));
     else if (stans.includes(a)) { const from = R() < 0.5 ? 0 : Math.floor(R() * days * 0.5); shape = d => d < from ? base * 0.1 : base * (1 + 0.3 * Math.sin(d / 50)); }
-    else if (phaseArtists.includes(a)) { const top = topLevel * rnd(0.7, 1.2); shape = d => base + top * phaseBoost(d); }
+    else if (phaseArtists.includes(a)) { const top = topLevel * rnd(0.5, 0.9); shape = d => base + top * phaseBoost(d); }
     else if (a === seasonal) shape = d => base * (0.15 + Math.max(0, Math.cos(2 * Math.PI * (d - peak) / 365)) ** 6 * 4);
     else {
       const kind = pick(['steady', 'steady', 'steady', 'spike', 'riser', 'fade', 'new', 'gone']);
@@ -118,19 +137,35 @@ async function randomListener() {
         : kind === 'new' ? (d < at ? 0 : base * 1.3) : kind === 'gone' ? (d < at ? base : 0)
         : base * (1 + 0.45 * Math.sin(d / wave));
     }
-    const fav = a.songs.map(() => R() ** 2);   // each listener has their own favorite songs
-    const bump = Math.max(base, topLevel * 0.2);
+    // favorite songs: artists they're deep into get the whole catalog, casual ones one or two songs (song depth in the price)
+    const deep = comfort.includes(a) || stans.includes(a) || phaseArtists.includes(a) || R() < 0.3;
+    const fav = a.songs.map((_, i) => deep || i < 1 + Math.floor(R() * 2) ? R() ** 2 + 0.05 : 0);
+    const bump = Math.max(base, topLevel * 0.2),
+      skip = seed?.skips === 'skipper' ? rnd(0.2, 0.4) : seed?.skips === 'finisher' ? rnd(0.01, 0.07) : 0.04 + R() * 0.25, peakLevel = Math.max(base, 1e-9);
+    // how they play this artist: a little most days, or in binges a few days apart (the two parts of the price)
+    const binge = comfort.includes(a) ? rnd(0.3, 0.7) : style === 'daily' ? rnd(0.4, 1.4) : style === 'binger' ? rnd(1.5, 3.5) : rnd(0.6, 2.5);
     return {...a, level: d => shape(d) + rel.reduce((x, r) => x + (d >= r ? bump * 2.2 * Math.exp(-(d - r) / 25) : 0), 0),
-            skip: 0.04 + R() * 0.3, len: rnd(150, 260), fav};
+            // skips climb as they cool on an artist, so short interest shows up before the price falls
+            skipAt: d => Math.min(0.6, skip + 0.3 * Math.max(0, 1 - shape(d) / peakLevel) * (shape(d) < base ? 1 : 0)),
+            binge, len: rnd(150, 260), fav};
   });
   const poisson = lam => { if (lam <= 0) return 0; if (lam > 30) return Math.max(0, Math.round(lam + Math.sqrt(lam) * (R() + R() + R() - 1.5) * 2)); const L = Math.exp(-lam); let k = 0, q = 1; for (;;) { q *= R(); if (q <= L) return k; k++; } };
-  const perDay = rnd(20, 60), plays = [];
+  // 9. passing through: the odd song from artists they never come back to, like a real library's long tail
+  const inPool = new Set(pool), tailPool = A.filter(a => a.songs.length && !inPool.has(a));
+  const tail = tailPool.map(a => ({...a, binge: 1, len: rnd(150, 260), fav: a.songs.map((_, i) => i ? 0 : 1), skipAt: () => 0.35, w: 1 / (a._r + 2)}));
+  const tailW = tail.reduce((x, a) => x + a.w, 0), tailRate = rnd(0.3, 0.9);
+  const perDay = rnd(25, 60), plays = [];
   for (let d = 0; d <= days; d++) {
-    const lv = arts.map(a => Math.max(0, a.level(d))), tot = lv.reduce((x, y) => x + y, 0) || 1, scale = perDay * rnd(0.6, 1.4) / tot, queue = [];
-    arts.forEach((a, k) => { for (let n = poisson(lv[k] * scale); n > 0; n--) queue.push(a); });
-    let t = t0 + d * DAY + (7 + Math.floor(R() * 15)) * 36e5;
+    const lv = arts.map(a => Math.max(0, a.level(d)) * spellX(a.genre, d)), tot = lv.reduce((x, y) => x + y, 0) || 1, scale = perDay * rnd(0.6, 1.4) / tot, queue = [];
+    arts.forEach((a, k) => {
+      const e = lv[k] * scale; if (e <= 0) return;
+      const on = 1 - Math.exp(-e / a.binge);            // chance they play this artist today at all
+      if (R() < on) for (let n = Math.max(1, poisson(e / on)); n > 0; n--) queue.push(a);
+    });
+    if (tail.length) for (let n = poisson(tailRate); n > 0; n--) { let r = R() * tailW, k = 0; while (k < tail.length - 1 && (r -= tail[k].w) > 0) k++; queue.push(tail[k]); }
+    let t = t0 + d * DAY + startHour() * 36e5;
     for (const a of shuffle(queue)) {
-      const skipped = R() < a.skip, sec = skipped ? 3 + Math.floor(R() * 27) : Math.max(31, Math.round(a.len + (R() - 0.5) * 50));
+      const skipped = R() < a.skipAt(d), sec = skipped ? 3 + Math.floor(R() * 27) : Math.max(31, Math.round(a.len + (R() - 0.5) * 50));
       let r = R() * a.fav.reduce((x, y) => x + y, 0), si = 0; while (si < a.fav.length - 1 && (r -= a.fav[si]) > 0) si++;
       plays.push({t, artist: a.name, track: a.songs[si], ms: sec * 1000, skipped, src: 'spotify'});
       t += (sec + Math.floor(R() * 15)) * 1000; if (R() < 0.04) t += (2 + Math.floor(R() * 4)) * 36e5;
@@ -143,7 +178,7 @@ async function randomListener() {
   const season = mo <= 1 || mo === 11 ? 'winter' : mo <= 4 ? 'spring' : mo <= 7 ? 'summer' : 'fall';
   const year = mo === 11 ? pd.getUTCFullYear() + 1 : pd.getUTCFullYear();
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const parts = [`${home.map(lowerGenre).join(' and ')} at heart`,
+  const parts = [seed ? 'shaped like a real listener' : '', `${home.map(lowerGenre).join(' and ')} at heart`,
     `secret ${stans.map(a => a.name).join(' and ')} stan`,
     phaseArtists.length ? `had ${/^(R&B|[aeio])/i.test(phaseG) ? 'an' : 'a'} ${lowerGenre(phaseG)} phase in ${season} ${year}` : '',
     seasonal ? `${seasonal.name} every ${MONTHS[dayDate(peak).getUTCMonth()]}` : ''].filter(Boolean);
@@ -153,7 +188,10 @@ async function randomListener() {
     {icon: '♥', label: 'At heart', text: cap(home.map(lowerGenre).join(' and '))},
     {icon: '★', label: stans.length > 1 ? 'Secret stan of' : 'Secret stan', text: stans.map(a => a.name).join(' and ')},
     phaseArtists.length ? {icon: '↯', label: `Phase, ${season} ${year}`, text: cap(lowerGenre(phaseG))} : null,
-    seasonal ? {icon: '◷', label: `Every ${MONTHS[dayDate(peak).getUTCMonth()]}`, text: seasonal.name} : null].filter(Boolean);
+    seasonal ? {icon: '◷', label: `Every ${MONTHS[dayDate(peak).getUTCMonth()]}`, text: seasonal.name} : null,
+    seed ? {icon: '◎', label: 'Shaped like', text: 'A listener who shared their type'} : null,
+    time ? {icon: '☾', label: 'When', text: {'night owl': 'Late at night', 'early bird': 'Early mornings', daytime: 'During the day', evening: 'In the evening'}[time]} : null,
+    style !== 'mixed' ? {icon: style === 'daily' ? '↻' : '▮', label: 'Listens', text: style === 'daily' ? 'A little of everyone, every day' : 'In long binges'} : null].filter(Boolean);
   return {market, files, profile, traits, label: `random listener: ${profile}`};
 }
 async function sampleArtists() {
@@ -275,11 +313,11 @@ async function onFiles(list) {
     const plays = await readFiles([...list]);
     if (!plays.length) { status(zipNote || 'Those files had no listening history. Look for Streaming_History_Audio files in the ZIP.'); return; }
     spotifyPlays = plays; mbGenres = {}; mbCountries = {};
-    const useMb = $('mb-tags').checked;
-    holdOpen = useMb;
+    const mode = mbMode(), useMb = mode !== 'off';
+    holdOpen = useMb; hideShare();
     let market = await show(plays, 'your Spotify export');
     if (market && useMb) {
-      const found = await mbLookup(market.artists, async part => { mbGenres = part.genres; mbCountries = part.countries; await show(plays, 'your Spotify export'); });
+      const found = await mbLookup(market.artists, mode === 'top' ? {max: 800, rg: 150} : {}, async part => { mbGenres = part.genres; mbCountries = part.countries; await show(plays, 'your Spotify export'); });
       mbGenres = found.genres; mbCountries = found.countries;
       market = await show(plays, 'your Spotify export', {}, false);
       // with a Last.fm key, Last.fm fills in whoever is still untagged, then co-listening guesses the rest
@@ -293,14 +331,16 @@ async function onFiles(list) {
       if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of them; only artist names were sent.` +
         (Object.keys(near).length ? ` ${Object.keys(near).length} more took the genre of artists you play them with.` : '') +
         (Object.keys(lfmGot).length ? ` Last.fm tagged ${Object.keys(lfmGot).length} more.` : '') +
-        ` ${left} are still untagged, mostly artists MusicBrainz doesn't list. Download tags saves them to fix and drop back in.`);
+        ` ${left} are still untagged, ${mode === 'top' ? 'many of them past your top 800; pick Every artist to look up the rest' : "mostly artists MusicBrainz doesn't list"}. Download tags saves them to fix and drop back in.`);
+      if (market) offerShare(market, plays, 'spotify');
       return;
     }
     holdOpen = false;
     const key = $('lfm-key').value.trim(), tagged = Object.keys(tagGenres).length;
-    if (market && key && $('lfm-tags').checked) await show(plays, 'your Spotify export', await genresFor(market.artists, '', key), true);
+    if (market && key && $('lfm-tags').checked) market = await show(plays, 'your Spotify export', await genresFor(market.artists, '', key), true) || market;
     else if (market && tagged) status($('own-status').textContent + ` Genres for ${tagged} artists and home countries for ${Object.keys(tagCountries).length} came from your tag files.`);
-    else if (market) status($('own-status').textContent + ' Add a Last.fm API key, or drop in an artists.csv with artist,genre, to sort artists into genre indexes.');
+    else if (market) status($('own-status').textContent + ' Pick a MusicBrainz lookup, add a Last.fm API key, or drop in an artists.csv with artist,genre, to sort artists into genre indexes.');
+    if (market) offerShare(market, plays, 'spotify');
   } catch (e) { status(`Couldn't read those files: ${e.message}`); }
 }
 $('files').addEventListener('change', e => onFiles(e.target.files));
@@ -397,11 +437,11 @@ async function mbGet(path, params) {
   }
   return null;
 }
-async function mbLookup(artists, onBatch) {
+async function mbLookup(artists, {max = MB_MAX, rg = MB_RG} = {}, onBatch) {
   const cache = mbCache(), save = () => { try { localStorage.setItem(MB_KEY, JSON.stringify(cache)); } catch { /* storage full or off */ } };
   const now = Date.now(), stale = x => !x || (x.miss && now - x.miss > MISS_DAYS * 864e5);
   const all = [...artists].filter(a => norm(a.name))
-    .sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_MAX);
+    .sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, max);
   const todo = all.filter(a => stale(cache[a.name]));
   const found = () => { const genres = {}, cc = {}; for (const a of all) { const x = cache[a.name], g = tagGenre(x); if (g) genres[a.name] = g; if (x?.c) cc[a.name] = x.c; } return {genres, countries: cc}; };
   let sinceShow = 0;
@@ -435,7 +475,7 @@ async function mbLookup(artists, onBatch) {
     await sleep(1100);
   }
   // 3. artists MusicBrainz knows but hasn't tagged: add up the tags on their albums, EPs and singles
-  const bare = all.filter(a => { const x = cache[a.name]; return x && x.id && !x.rg && !tagGenre(x); }).slice(0, MB_RG);
+  const bare = all.filter(a => { const x = cache[a.name]; return x && x.id && !x.rg && !tagGenre(x); }).slice(0, rg);
   for (const [j, a] of bare.entries()) {
     status(`Checking the releases of ${bare.length} artists MusicBrainz has no genre for: ${j + 1} of ${bare.length} (about ${minsLeft(bare.length - j)} min left)…`);
     const x = cache[a.name], d = await mbGet('release-group/', {query: `arid:${x.id}`, limit: 50});
@@ -485,8 +525,111 @@ function downloadTags() {
   }
 }
 $('mb-dl').addEventListener('click', downloadTags);
-try { $('mb-tags').checked = localStorage.getItem('rotation-mb-on') === '1'; } catch { /* storage off */ }
-$('mb-tags').addEventListener('change', e => { try { localStorage.setItem('rotation-mb-on', e.target.checked ? '1' : '0'); } catch { /* storage off */ } });
+// the lookup choice: off, your top 800, or everyone. Remembered in this browser (an old "on" from the checkbox becomes everyone).
+const mbRadios = () => [...document.querySelectorAll('input[name="mb-mode"]')];
+const mbMode = () => (mbRadios().find(r => r.checked) || {}).value || 'off';
+try {
+  const saved = localStorage.getItem('rotation-mb-mode') || (localStorage.getItem('rotation-mb-on') === '1' ? 'all' : '');
+  if (saved) mbRadios().forEach(r => { r.checked = r.value === saved; });
+} catch { /* storage off */ }
+mbRadios().forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('rotation-mb-mode', mbMode()); } catch { /* storage off */ } }));
+
+// ---------- Sharing your listener type: only when the site has a share address and you press Send ----------
+// What goes: a listener type (home genres, daily or binges, time of day, wide or loyal, skips) and five rounded
+// numbers. No artist names, songs, dates, time zone or file contents. In return you see how you compare.
+const SHARE_URL = (document.querySelector('meta[name="rotation-share"]') || {}).content || '';
+const SHARE_BASE = /^https:\/\/[^/]+/.test(SHARE_URL) ? SHARE_URL.match(/^https:\/\/[^/]+/)[0] : '';
+let shareBody = null;
+if (SHARE_BASE) $('share-sec').hidden = false;
+function hideShare() { shareBody = null; $('share-box').hidden = true; $('share-note').textContent = ''; $('share-compare').textContent = ''; }
+const STYLE_WORDS = {daily: 'daily regular', binger: 'binger', mixed: 'a bit of both'};
+const typeLabel = t => [t.home.length ? t.home.join(' and ') : 'all over the map', STYLE_WORDS[t.style], t.time, t.breadth,
+  t.skips === 'skipper' ? 'quick to skip' : t.skips === 'finisher' ? 'plays songs through' : ''].filter(Boolean).join(' · ');
+// your listener type and numbers, worked out on this page from your plays and market
+function listenerType(market, plays) {
+  const known = new Set(GENRE_RULES.map(r => r[0])), byName = new Map(market.artists.map(a => [a.name, a]));
+  const mins = new Map(), perDay = new Map(), hours = [0, 0, 0, 0];
+  let total = 0, skips = 0;
+  for (const p of plays) {
+    const m = (p.ms || 0) / 6e4, d = new Date(p.t);
+    total += m; mins.set(p.artist, (mins.get(p.artist) || 0) + m); hours[Math.floor(d.getHours() / 6)] += m;
+    if (p.skipped) skips++;
+    if ((p.ms || 0) >= 30000) { let x = perDay.get(p.artist); if (!x) perDay.set(p.artist, x = new Map()); const k = d.toDateString(); x.set(k, (x.get(k) || 0) + 1); }
+  }
+  const ranked = [...mins].sort((x, y) => y[1] - x[1]), share = n => total ? ranked.slice(0, n).reduce((x, [, m]) => x + m, 0) / total : 0;
+  // home genres: the one or two tagged genres with 15%+ of your tagged listening
+  const g = {}; let tagged = 0;
+  for (const [name, m] of mins) { const a = byName.get(name); if (a && known.has(a.genre)) { g[a.genre] = (g[a.genre] || 0) + m; tagged += m; } }
+  const home = Object.entries(g).sort((x, y) => y[1] - x[1]).filter(([, m]) => tagged && m / tagged >= 0.15).slice(0, 2).map(([k]) => k);
+  // daily or binges: plays per listening day for your top artists (5+ days), the middle value
+  const ppd = ranked.slice(0, 30).map(([name]) => perDay.get(name)).filter(x => x && x.size >= 5)
+    .map(x => [...x.values()].reduce((a, b) => a + b, 0) / x.size).sort((a, b) => a - b);
+  const mid = ppd.length >= 5 ? ppd[Math.floor(ppd.length / 2)] : null;
+  const style = mid == null ? 'mixed' : mid <= 2.5 ? 'daily' : mid >= 5.5 ? 'binger' : 'mixed';
+  const h = hours.map(x => total ? x / total : 0);
+  const time = h[0] >= 0.25 ? 'night owl' : h[1] >= 0.35 ? 'early bird' : h[3] >= h[2] ? 'evening' : 'daytime';
+  const top10 = share(10), skipPct = plays.length ? Math.round(100 * skips / plays.length) : 0;
+  const days = new Set(plays.map(p => new Date(p.t).toDateString())).size;
+  return {
+    type: {home, style, time, breadth: top10 < 0.25 ? 'explorer' : top10 > 0.5 ? 'loyal' : 'balanced', skips: skipPct >= 30 ? 'skipper' : skipPct <= 10 ? 'finisher' : 'average'},
+    artists: Math.min(10000, Math.round(market.artists.length / 10) * 10),
+    minutes_per_day: Math.min(1440, Math.round(total / Math.max(1, days) / 5) * 5),
+    skip_pct: skipPct, top_artist_pct: Math.round(100 * share(1)), top_10_pct: Math.round(100 * top10),
+  };
+}
+function offerShare(market, plays, source) {
+  if (!SHARE_BASE || !plays.length) return;
+  shareBody = {v: 2, source, ...listenerType(market, plays)};
+  $('share-preview').textContent = `Your type: ${typeLabel(shareBody.type)}\n\nExactly what would be sent:\n${JSON.stringify(shareBody, null, 1)}`;
+  $('share-compare').textContent = '';
+  $('share-box').hidden = false; $('share-send').disabled = false; $('share-note').textContent = 'Nothing is sent unless you press the button.';
+}
+// the answer: what share of listeners you're above on each number
+function compareLines(r, me) {
+  const total = (r && r.total) || 0;
+  if (!total) return ["You're the first to share. The next listener will see how they compare with you."];
+  const b = r.beats || {}, lines = [];
+  // with fewer than 10 before you, counts read better than percentages
+  const who = share => total >= 10 ? `${share}% of listeners`
+    : total === 1 ? 'the one listener before you'
+    : Math.round(share * total / 100) >= total ? `all ${total} listeners before you` : `${Math.round(share * total / 100)} of the ${total} listeners before you`;
+  const everyone = total === 1 ? 'the one listener before you' : total >= 10 ? 'most listeners' : `the ${total} listeners before you`;
+  const line = (k, more, less, same) => {
+    const x = b[k]; if (x == null) return;
+    lines.push(x === 50 ? same.replace('{who}', everyone) : x > 50 ? more.replace('{who}', who(x)) : less.replace('{who}', who(100 - x)));
+  };
+  line('minutes_per_day', 'You listen more each day than {who}.', 'You listen less each day than {who}.', 'You listen about as much each day as {who}.');
+  line('artists', 'You play more artists than {who}.', 'You play fewer artists than {who}.', 'You play about as many artists as {who}.');
+  line('skip_pct', 'You skip more than {who}.', 'You skip less than {who}.', 'You skip about as much as {who}.');
+  line('top_artist_pct', 'You lean on your top artist more than {who}.', 'You lean on your top artist less than {who}.', 'You lean on your top artist about as much as {who}.');
+  const n = r.same_style, one = n === 1;
+  if (n) lines.push(me.type.style === 'mixed' ? `${n} other listener${one ? '' : 's'} mix${one ? 'es' : ''} daily plays and binges too.`
+    : `${n} other listener${one ? ' is a' : 's are'} ${me.type.style === 'daily' ? 'daily regular' : 'binger'}${one ? '' : 's'} too.`);
+  if (me.type.home[0] && r.same_home) lines.push(`${r.same_home} other${r.same_home === 1 ? '' : 's'} share${r.same_home === 1 ? 's' : ''} your love of ${lowerGenre(me.type.home[0])}.`);
+  return [`Compared with ${total === 1 ? 'the one listener' : `the ${total} listeners`} who shared before you:`, ...lines];
+}
+$('share-send').addEventListener('click', async () => {
+  if (!shareBody) return;
+  const btn = $('share-send'), sent = shareBody; btn.disabled = true; $('share-note').textContent = 'Sending…';
+  try {
+    const r = await fetch(SHARE_BASE + '/share', {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: JSON.stringify(sent), credentials: 'omit'});
+    if (!r.ok) { $('share-note').textContent = r.status === 429 ? 'Too many shares from here for now. Try again in a minute.' : `The share didn't go through (${r.status}). Nothing else was sent.`; btn.disabled = false; return; }
+    let answer = null; try { answer = await r.json(); } catch { /* no comparison came back */ }
+    shareBody = null; $('share-note').textContent = 'Sent. Thank you, the random listener can now deal your type.';
+    $('share-compare').textContent = compareLines(answer, sent).join('\n');
+  } catch { $('share-note').textContent = "The share didn't go through. Nothing else was sent."; btn.disabled = false; }
+});
+// shared types for the random listener: fetched once per visit, only when the site has a share address
+let typesPromise = null;
+function realTypes() {
+  if (!SHARE_BASE) return Promise.resolve(null);
+  typesPromise = typesPromise || (async () => {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null, timer = ctl && setTimeout(() => ctl.abort(), 3000);
+    try { const r = await fetch(SHARE_BASE + '/types', {credentials: 'omit', signal: ctl && ctl.signal}); return r.ok ? await r.json() : null; }
+    catch { return null; } finally { if (timer) clearTimeout(timer); }
+  })();
+  return typesPromise;
+}
 
 // ---------- Last.fm ----------
 const API = 'https://ws.audioscrobbler.com/2.0/';
@@ -555,17 +698,19 @@ $('lfm-go').addEventListener('click', async () => {
     // if a Spotify export is loaded too, Last.fm only fills in after it, so nothing counts twice
     let plays = [...spotifyPlays, ...E.fromLastfm(scrobbles, spotifyPlays)];
     const label = spotifyPlays.length ? 'your Spotify export plus Last.fm' : `Last.fm user ${user}`;
-    const market = await show(plays, label, {}, true);
+    hideShare();
+    let market = await show(plays, label, {}, true);
     if (market && $('lfm-tags').checked) {
       const genres = await genresFor(market.artists, user, key);
-      await show(plays, label, genres, true);
+      market = await show(plays, label, genres, true) || market;
     }
+    if (market) offerShare(market, plays, spotifyPlays.length ? 'both' : 'lastfm');
   } catch (e) { status(`Last.fm: ${e.message}`); }
   btn.disabled = false;
 });
 
 $('own-reset').addEventListener('click', () => {
-  spotifyPlays = []; lastMarket = null; $('mb-dl').hidden = true;
+  spotifyPlays = []; lastMarket = null; $('mb-dl').hidden = true; hideShare();
   window.Ticker.reload();
   $('own-reset').hidden = true;
   status(window.Ticker.siteMarket === false ? 'Back on the sample market.' : 'Back on the site market.');

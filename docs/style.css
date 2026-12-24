@@ -185,6 +185,18 @@ dialog label input{margin-top:4px}
 .drop input{position:absolute;width:1px;height:1px;opacity:0}
 .drop:focus-within{outline:2px solid var(--accent)}
 .status{font-weight:500;min-height:1.5em}
+.own-warn{border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:8px 14px;margin:4px 0 12px}
+.own-warn h3{margin-top:2px}
+.own-warn ul{margin:0;padding-left:18px;font-size:13px;line-height:1.5}
+.own-share{margin:0 0 12px}
+#share-preview{max-height:180px;overflow:auto;font-size:12px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;white-space:pre-wrap;margin:6px 0}
+.share-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#share-send{padding:8px 14px;background:var(--accent);color:var(--on-accent)}
+.share-compare{white-space:pre-line;font-size:13px;margin:8px 0 0}.share-compare:empty{display:none}
+.mb-mode{border:1px solid var(--line);border-radius:10px;padding:4px 12px 8px;margin:8px 0 0}
+.mb-mode legend{font-size:13px;padding:0 4px}
+.mb-mode label{margin-top:6px}
+.demo-line h3{flex-basis:100%;margin:0}
 
 /* phones and small windows: sidebars become drawers */
 .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}

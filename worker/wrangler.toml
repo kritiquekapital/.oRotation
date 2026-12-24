@@ -1,0 +1,18 @@
+# For deploying with `npx wrangler deploy` from this folder. The dashboard works too (see the README).
+name = "rotation-share"
+main = "share.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOW_ORIGIN = "https://rotation.ideo.cam"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rotation-shares"
+database_id = "PASTE-THE-ID-FROM-wrangler-d1-create"
+
+# a few shares a minute per visitor; the address is only used to count, never stored
+[[ratelimits]]
+name = "SHARE_LIMIT"
+namespace_id = "1001"
+simple = { limit = 3, period = 60 }

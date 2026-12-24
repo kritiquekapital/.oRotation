@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- Locks the page down: it can only talk to its own files and Last.fm, load scripts from itself and cdnjs,
      and show pictures from itself and Deezer. Your data has nowhere else to go. -->
+<!-- Listener type sharing: put your share Worker's address here (like https://rotation-share.you.workers.dev) (and in connect-src below) to switch it on. Empty keeps it hidden. See the README. -->
+<meta name="rotation-share" content="">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://*.dzcdn.net; connect-src 'self' https://ws.audioscrobbler.com https://musicbrainz.org; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>.oRotation</title>
 <meta name="description" content="My Spotify listening as a stock market: artists are tickers, genres are indexes, skips are short interest.">
@@ -285,12 +287,35 @@
 
 <dialog id="own-dlg" aria-labelledby="own-title">
   <div class="dlg-head"><h2 id="own-title">Use your own listening</h2><button class="icon" id="own-close" aria-label="Close">✕</button></div>
-  <p>Everything runs in your browser. Your files are never uploaded, and the page is locked so it can't send them anywhere. Close the tab and it's gone.</p>
+  <div class="own-warn" role="note">
+    <h3>What leaves your browser</h3>
+    <ul>
+      <li><b>Your files:</b> nothing. They're read on this page, never uploaded, and gone when you close the tab.</li>
+      <li><b>Genre lookup:</b> only artist names, sent to MusicBrainz, and only if you pick a lookup below.</li>
+      <li><b>Last.fm:</b> your username and artist names, sent to Last.fm, only when you load from it.</li>
+      <li><b>Sharing:</b> nothing unless you press Share my type, and then only what you're shown first.</li>
+    </ul>
+  </div>
+  <section class="own-share" id="share-sec" hidden>
+    <h3>Help Rotation (optional)</h3>
+    <p class="meta">Once your market loads, you can share your listener type: your home genres, whether you play a little every day or in binges, your time of day, how wide your taste is and how much you skip, plus five rounded numbers. No artist names, songs, dates or anything that points to you. You'll see exactly what would be sent first, and after sending you'll see how you compare with everyone who shared. Shared types also shape the random listener.</p>
+    <div id="share-box" hidden>
+      <pre id="share-preview"></pre>
+      <div class="share-row"><button id="share-send">Share my type</button><span class="meta" id="share-note"></span></div>
+      <p class="share-compare" id="share-compare" aria-live="polite"></p>
+    </div>
+  </section>
   <div class="own-grid">
     <div>
       <h3>Spotify export</h3>
       <p class="meta">Request your Extended streaming history from Spotify's Account Privacy page, then drop the ZIP (or its JSON files) here.</p>
-      <label class="check"><input id="mb-tags" type="checkbox"> Look up genres and home countries on MusicBrainz (sends your artists' names, nothing else; about 10 to 15 minutes the first time, then remembered)</label>
+      <fieldset class="mb-mode">
+        <legend>Genres and home countries from MusicBrainz</legend>
+        <label class="check"><input type="radio" name="mb-mode" value="off" checked> No lookup</label>
+        <label class="check"><input type="radio" name="mb-mode" value="top"> Your top 800 artists (about 5 minutes the first time)</label>
+        <label class="check"><input type="radio" name="mb-mode" value="all"> Every artist (about 10 to 15 minutes the first time)</label>
+        <p class="meta">Answers are kept in this browser, so later loads are quick.</p>
+      </fieldset>
       <p class="meta">Or add an artists.csv (artist,genre) and an artist_countries.csv (artist,country) with the same drop. They stay in your browser and win over anything looked up.</p>
       <label class="drop" id="drop">
         <input id="files" type="file" accept=".zip,.json,.gz,.csv,application/zip,application/json,application/gzip,text/csv" multiple>
@@ -302,11 +327,15 @@
       <p class="meta">Your scrobbles are public, so a username is enough. You'll also need a free Last.fm API key.</p>
       <label>Username <input id="lfm-user" autocomplete="off"></label>
       <label>API key <input id="lfm-key" autocomplete="off" spellcheck="false"></label>
-      <label class="check"><input id="lfm-tags" type="checkbox" checked> Look up genres on Last.fm (sends your top artist names to Last.fm)</label>
+      <label class="check"><input id="lfm-tags" type="checkbox" checked> Look up genres on Last.fm (sends artist names to Last.fm; with a Spotify export, only for artists MusicBrainz couldn't tag)</label>
       <button id="lfm-go">Load from Last.fm</button>
     </div>
   </div>
-  <p class="demo-line">Just want to look around? <button class="ghost" data-demo>Random listener</button> <span class="meta">A made-up listener over 187 well-known artists from 21 genres and 14 regions. Every press deals new tastes, plays, skips and streaks.</span></p>
+  <section class="demo-line">
+    <h3>Just looking around?</h3>
+    <button class="ghost" data-demo>Random listener</button>
+    <span class="meta">A made-up listener over 187 well-known artists from 21 genres and 14 regions. Every press deals a new person: their favorites and secret stans, a phase, genre weeks, whether they binge or play a little every day, and the long tail of artists they hear once.</span>
+  </section>
   <p class="status" id="own-status" role="status"></p>
   <button id="own-reset" class="ghost" hidden>Back to the sample market</button>
   <button id="mb-dl" class="ghost" hidden>Download tags</button>
