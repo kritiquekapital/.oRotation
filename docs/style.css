@@ -834,6 +834,8 @@ dialog.wide{width:min(900px,calc(100vw - 24px))}
 .tape:hover .tape-track,.tape:focus-within .tape-track{animation-play-state:paused}
 @keyframes tape-roll{to{transform:translateX(-50%)}}
 .tp-run,.tp-seg{display:flex;align-items:center;white-space:nowrap}
+/* the page sets min-width:0 on everything, so without flex:none the crawl squeezes its items on top of each other */
+.tape-track,.tp-run,.tp-seg,.tp-it,.tp-head,.tp-it>*{flex:none;min-width:auto}
 .tp-seg{padding-right:22px}
 .tp-head{margin:0 10px 0 6px;padding:2px 7px;border-radius:5px;background:var(--panel2);color:var(--accent);font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
 .tp-it{all:unset;cursor:pointer;display:inline-flex;align-items:baseline;gap:6px;padding:2px 11px;color:var(--ink);border-right:1px solid var(--line)}

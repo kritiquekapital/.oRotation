@@ -1168,9 +1168,13 @@ function drawChart(p, hoverDay) {
   g.globalAlpha = 1;
   // compare line (its genre index)
   if (compare && d.bench) {
+    // fit the genre line to the artist over the days in view (same average), so both lines share the chart;
+    // matching only the first day made an artist that started near zero squash its genre flat
+    let sa = 0, sb = 0;
+    S.forEach((r, i) => { const b = d.benchAt[r[0]]; if (i < k && b > 0 && r[1] > 0) { sa += r[1]; sb += b; } });
     const k0 = S.findIndex(r => d.benchAt[r[0]] > 0 && r[1] > 0);
-    if (k0 >= 0) {
-      const scale = S[k0][1] / d.benchAt[S[k0][0]];
+    if (k0 >= 0 && sb > 0) {
+      const scale = sa / sb;
       g.strokeStyle = idxColor[d.bench.ticker] || c.vwap; g.lineWidth = 1.5; g.beginPath();
       let on = false;
       S.forEach((r, i) => { const b = d.benchAt[r[0]]; if (i < k0 || i >= k || b == null) return; const yy = y(Math.min(maxP, b * scale)); on ? g.lineTo(x(i), yy) : g.moveTo(x(i), yy); on = true; });
