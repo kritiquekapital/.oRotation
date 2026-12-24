@@ -158,6 +158,7 @@ function start(data, files, label, who) {
   drawEconomy();
   drawWatchlist();
   drawMovers();
+  drawTape();
   drawNowPlaying();
   if (!$('rpane-cal').hidden) drawCalendar();
   netDrawn = false;
@@ -356,6 +357,41 @@ function drawMovers() {
     list(w('New listings', 'New in your rotation'), M.artists.filter(a => (asOf - Date.parse(a.first_day)) / 864e5 <= 90).map(a => item(a, 'New'))) +
     list(w('Penny stocks', 'Deep cuts'), M.artists.filter(a => a.latest.tier === 'otc').map(a => item(a, w('OTC', 'Deep cut')))) +
     list(w('Delisted', 'Out of rotation'), M.artists.filter(a => a.latest.tier === 'delisted').map(a => item(a, w('Delisted', 'Out'))));
+}
+
+// ---------- ticker tape: an ESPN-style crawl along the bottom of the page ----------
+// Same segments, in the same order, as the listening ticker on kritiquekapital.com's music section.
+// Two copies of the run sit side by side so the loop is seamless; hover or focus pauses it.
+function drawTape() {
+  const el = $('tape'), trk = $('tape-track');
+  if (!M) { el.hidden = true; return; }
+  const A = M.artists.filter(a => a.latest && a.latest.tier !== 'delisted');
+  const ranked = A.filter(a => a.latest.tier === 'listed' && a.latest.return_30 != null).sort((a, b) => b.latest.return_30 - a.latest.return_30);
+  const num = pz;   // same price format as the rest of the page
+  const mv = r => {
+    if (r == null || !isFinite(r)) return '<i class="tp-mv">–</i>';
+    const p = Math.abs(r * 100), up = r > 0.0005, dn = r < -0.0005;
+    return `<i class="tp-mv ${up ? 'up' : dn ? 'down' : ''}">${up ? '▲' : dn ? '▼' : '•'} ${p >= 10 ? p.toFixed(0) : p.toFixed(1)}%</i>`;
+  };
+  const q = (a, v) => `<button class="tp-it" data-t="${esc(a.ticker)}" title="${esc(a.name)}"><b>${esc(MUSIC() ? a.name : a.ticker)}</b><span>${v}</span>${mv(a.latest.return_30)}</button>`;
+  const seg = (head, items) => items.length ? `<span class="tp-seg"><span class="tp-head">${head}</span>${items.join('')}</span>` : '';
+  const most = [...A].sort((a, b) => (b.latest.market_share_90 || 0) - (a.latest.market_share_90 || 0)).slice(0, 10);
+  const html =
+    seg(w('Market', 'Genres'), M.indexes.slice(0, 9).map(x => q(x, num(x.latest && x.latest.level)))) +
+    seg(w('Most active', 'Most played'), most.map(a => q(a, num(a.latest.price)))) +
+    seg(w('Gainers · 30d', 'Heating up'), ranked.slice(0, 5).map(a => q(a, num(a.latest.price)))) +
+    seg(w('Losers · 30d', 'Cooling off'), ranked.slice(-3).reverse().filter(a => a.latest.return_30 < 0).map(a => q(a, num(a.latest.price)))) +
+    seg(w('Fiery runs', 'On fire'), A.filter(a => a.latest.fiery).slice(0, 6).map(a => q(a, num(a.latest.price)))) +
+    seg('Headlines', (M.news || []).slice(0, 6).map(n => `<button class="tp-it tp-news" data-t="${esc(n.ticker)}">${esc(n.text)}</button>`));
+  if (!html) { el.hidden = true; return; }
+  trk.innerHTML = `<span class="tp-run">${html}</span><span class="tp-run" aria-hidden="true">${html}</span>`;
+  trk.querySelectorAll('.tp-run[aria-hidden="true"] button').forEach(b => { b.tabIndex = -1; });
+  $('tape-asof').textContent = M.as_of ? new Date(M.as_of + 'T12:00:00').toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : '';
+  el.hidden = false;
+  requestAnimationFrame(() => {
+    const wd = trk.firstElementChild ? trk.firstElementChild.scrollWidth : 0;
+    if (wd) el.style.setProperty('--tape-dur', `${Math.max(20, Math.round(wd / 70))}s`);
+  });
 }
 
 // ---------- news ----------
@@ -2344,7 +2380,7 @@ function applyMode() {
   if (!M) return;
   setColors();
   if (!MUSIC()) root.dataset.genre = '';
-  drawEconomy(); drawWatchlist(); drawMovers(); drawNowPlaying(); drawModList();
+  drawEconomy(); drawWatchlist(); drawMovers(); drawTape(); drawNowPlaying(); drawModList();
   if (!$('rpane-cal').hidden) drawCalendar();
   if (cur) openTicker(cur.meta.ticker);
   if (netDrawn && !$('pane-net').hidden) drawNetwork();

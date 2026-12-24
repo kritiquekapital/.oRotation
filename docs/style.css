@@ -823,3 +823,27 @@ dialog.wide{width:min(900px,calc(100vw - 24px))}
 
 /* the data window's progress line stays in view at the bottom on a phone */
 @media (max-width:900px){#own-dlg .status{position:sticky;bottom:-16px;background:var(--bg);padding:8px 0;margin:0;border-top:1px solid var(--line)}#own-dlg .status:empty{display:none}}
+/* ---------- ticker tape: ESPN-style crawl along the bottom (drawTape in app.js) ---------- */
+.tape{--tape-dur:60s;display:flex;align-items:stretch;height:34px;border-top:1px solid var(--line);background:var(--bg);overflow:hidden;font-size:13px;font-variant-numeric:tabular-nums;position:relative;z-index:2}
+.tape[hidden]{display:none}
+.tape-tag{flex:none;display:flex;flex-direction:column;justify-content:center;padding:0 12px;background:var(--accent);color:var(--on-accent);line-height:1.05;box-shadow:10px 0 12px -6px var(--bg);position:relative;z-index:1}
+.tape-tag b{font:700 12px/1.05 var(--display,Geist),system-ui,sans-serif;letter-spacing:.01em}
+.tape-tag small{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;opacity:.75}
+.tape-win{flex:1;min-width:0;overflow:hidden;display:flex;align-items:center;-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 16px,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(90deg,transparent 0,#000 16px,#000 calc(100% - 24px),transparent)}
+.tape-track{display:flex;width:max-content;will-change:transform;animation:tape-roll var(--tape-dur) linear infinite}
+.tape:hover .tape-track,.tape:focus-within .tape-track{animation-play-state:paused}
+@keyframes tape-roll{to{transform:translateX(-50%)}}
+.tp-run,.tp-seg{display:flex;align-items:center;white-space:nowrap}
+.tp-seg{padding-right:22px}
+.tp-head{margin:0 10px 0 6px;padding:2px 7px;border-radius:5px;background:var(--panel2);color:var(--accent);font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em}
+.tp-it{all:unset;cursor:pointer;display:inline-flex;align-items:baseline;gap:6px;padding:2px 11px;color:var(--ink);border-right:1px solid var(--line)}
+.tp-it:last-child{border-right:0}
+.tp-it b{font-weight:700;letter-spacing:.02em}
+.tp-it span{color:var(--mute)}
+.tp-mv{font-style:normal;font-weight:600;font-size:12px;color:var(--mute)}
+.tp-mv.up{color:var(--up)}.tp-mv.down{color:var(--down)}
+.tp-news{color:var(--ink);font-weight:500}
+.tp-it:hover b,.tp-news:hover{color:var(--accent)}
+.tp-it:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+@media (max-width:900px){.tape{height:32px;font-size:12px}.tape-tag{padding:0 9px}.tp-it{padding:2px 8px}}
+@media (prefers-reduced-motion:reduce){.tape-track{animation:none}.tape-win{overflow-x:auto;-webkit-mask-image:none;mask-image:none}.tp-run[aria-hidden="true"]{display:none}}
