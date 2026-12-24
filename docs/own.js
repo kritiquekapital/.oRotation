@@ -205,7 +205,7 @@ function readTags(text) {
   let n = 0;
   for (const r of rows) {
     const a = r[ai]; if (!a) continue;
-    if (gi >= 0 && r[gi]) { tagGenres[a] = r[gi]; n++; }
+    if (gi >= 0 && r[gi] && !/^untagged$/i.test(r[gi])) { tagGenres[a] = r[gi]; n++; }   // "Untagged" leaves it to the lookup
     if (ci >= 0 && /^[A-Za-z]{2}$/.test(r[ci] || '')) { tagCountries[a] = r[ci].toUpperCase(); n++; }
     if (ti >= 0 && /^[A-Z0-9]{1,5}$/.test(r[ti] || '')) tagTickers[a] = r[ti];
   }
@@ -282,11 +282,18 @@ async function onFiles(list) {
       const found = await mbLookup(market.artists, async part => { mbGenres = part.genres; mbCountries = part.countries; await show(plays, 'your Spotify export'); });
       mbGenres = found.genres; mbCountries = found.countries;
       market = await show(plays, 'your Spotify export', {}, false);
+      // with a Last.fm key, Last.fm fills in whoever is still untagged, then co-listening guesses the rest
+      const key = $('lfm-key').value.trim();
+      const lfmGot = market && key && $('lfm-tags').checked ? await lfmFill(market.artists, key) : {};
+      if (Object.keys(lfmGot).length) market = await show(plays, 'your Spotify export', lfmGot, true);
       const near = market ? genresFromNeighbors(market) : {};
       holdOpen = false;
-      if (Object.keys(near).length) market = await show(plays, 'your Spotify export', near, false);
-      if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of the ${found.asked} you played on 2+ days; only artist names were sent.` +
-        (Object.keys(near).length ? ` ${Object.keys(near).length} more took the genre of artists you play them with.` : '') + ' Download tags saves them to fix and drop back in.');
+      if (Object.keys(near).length) market = await show(plays, 'your Spotify export', {...near, ...lfmGot}, Object.keys(lfmGot).length > 0);
+      const left = market ? market.artists.filter(a => a.genre === 'Untagged').length : 0;
+      if (market) status(`Done: ${market.artists.length} artists. MusicBrainz gave genres for ${Object.keys(mbGenres).length} and home countries for ${Object.keys(mbCountries).length} of them; only artist names were sent.` +
+        (Object.keys(near).length ? ` ${Object.keys(near).length} more took the genre of artists you play them with.` : '') +
+        (Object.keys(lfmGot).length ? ` Last.fm tagged ${Object.keys(lfmGot).length} more.` : '') +
+        ` ${left} are still untagged, mostly artists MusicBrainz doesn't list. Download tags saves them to fix and drop back in.`);
       return;
     }
     holdOpen = false;
@@ -326,7 +333,11 @@ document.addEventListener('click', e => {
 // ---------- MusicBrainz: genres and home countries, only when you tick the box ----------
 // Only artist names are sent, one a second (MusicBrainz's limit). Answers are kept in this browser,
 // so each artist is looked up once.
-const MB = 'https://musicbrainz.org/ws/2/artist/', MB_KEY = 'rotation-mb-v1', MB_TOP = 800;   // everyone heard on 2+ days, up to 800
+const MB = 'https://musicbrainz.org/ws/2/', MB_KEY = 'rotation-mb-v2';
+// Everyone in your history is asked about, ten names a request, most-played first. The answers keep each
+// artist's own tags, so a better genre rule never needs a second lookup. (v1 answers are dropped: a request
+// that failed used to be saved as "no genre" for good.)
+const MB_MAX = 4000, MB_BATCH = 10, MB_RG = 400, MISS_DAYS = 30;   // MB_RG: tagless artists whose releases are checked
 // MusicBrainz tags -> Rotation's genres. Earlier rules win a tie, so regional scenes beat plain "pop" or "rap".
 const GENRE_RULES = [
   ['K-pop', /\bk-?pop\b|korean/], ['J-pop', /\bj-?(pop|rock)\b|japanese|anime|city pop|vocaloid|visual kei/],
@@ -358,38 +369,88 @@ function genreFromTags(tags) {
   return best ? GENRE_RULES[best[0]][0] : null;
 }
 const norm = s => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
-function pickArtist(name, list) {
+function pickArtist(name, list, exactOnly = false) {
   const want = norm(name), exact = (list || []).filter(a => norm(a.name) === want || (a.aliases || []).some(x => norm(x.name) === want));
-  const pool = exact.length ? exact : (list || []).filter(a => +a.score >= 100).slice(0, 1);
+  // a ten-name answer only counts exact names; a one-name answer may also take MusicBrainz's single perfect match
+  const pool = exact.length ? exact : exactOnly ? [] : (list || []).filter(a => +a.score >= 100).slice(0, 1);
   // among exact matches, prefer the one MusicBrainz knows most about
   return pool.sort((a, b) => ((b.tags || []).length + (b.country ? 3 : 0) + +b.score / 50) - ((a.tags || []).length + (a.country ? 3 : 0) + +a.score / 50))[0] || null;
 }
-const mbCache = () => { try { return JSON.parse(localStorage.getItem(MB_KEY) || '{}'); } catch { return {}; } };
+const mbCache = () => { try { localStorage.removeItem('rotation-mb-v1'); return JSON.parse(localStorage.getItem(MB_KEY) || '{}'); } catch { return {}; } };
+const sleep = ms => new Promise(z => setTimeout(z, ms));
+const mbQuote = name => `artist:"${String(name).replace(/["\\]/g, ' ').trim()}"`;
+const keepTags = tags => (tags || []).filter(t => t && t.name).sort((a, b) => (+b.count || 0) - (+a.count || 0)).slice(0, 8)
+  .map(t => [String(t.name).toLowerCase(), Math.max(1, +t.count || 1)]);
+const tagGenre = x => x && x.t ? genreFromTags(x.t.map(([name, count]) => ({name, count}))) : null;
+function mbEntry(hit) {
+  const cc = hit.country || (hit.area && (hit.area['iso-3166-1-codes'] || [])[0]);
+  return {t: keepTags(hit.tags), c: cc && /^[A-Z]{2}$/.test(cc) && !/^X[A-Z]$/.test(cc) ? cc : null, id: /^[\w-]{1,64}$/.test(hit.id || '') ? hit.id : null};
+}
+// one request, waiting longer each time MusicBrainz says slow down; null if it never answered (nothing is saved then)
+async function mbGet(path, params) {
+  for (let k = 0; k < 4; k++) {
+    try {
+      const r = await fetch(MB + path + '?' + new URLSearchParams({...params, fmt: 'json'}), {headers: {Accept: 'application/json'}});
+      if (r.status === 503 || r.status === 429) { await sleep(1500 * 2 ** k); continue; }
+      return r.ok ? await r.json() : null;
+    } catch { await sleep(1500 * 2 ** k); }
+  }
+  return null;
+}
 async function mbLookup(artists, onBatch) {
   const cache = mbCache(), save = () => { try { localStorage.setItem(MB_KEY, JSON.stringify(cache)); } catch { /* storage full or off */ } };
-  const top = [...artists].filter(a => (a.latest.days || 0) >= 2)
-    .sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_TOP);
-  const todo = top.filter(a => !(a.name in cache));
-  const found = () => { const genres = {}, cc = {}; for (const a of top) { const x = cache[a.name]; if (x?.g) genres[a.name] = x.g; if (x?.c) cc[a.name] = x.c; } return {genres, countries: cc}; };
-  for (const [i, a] of todo.entries()) {
-    if (onBatch && i && i % 150 === 0) { save(); await onBatch(found()); }   // show what's in so far on a long first run
-    status(`Looking up genres and home countries on MusicBrainz: ${i + 1} of ${todo.length} (about ${Math.ceil((todo.length - i) * 1.1 / 60)} min left)…`);
-    let hit = null;
-    for (let k = 0; k < 4; k++) {
-      try {
-        const r = await fetch(MB + '?' + new URLSearchParams({query: `artist:"${a.name.replace(/["\\]/g, ' ')}"`, limit: 5, fmt: 'json'}), {headers: {Accept: 'application/json'}});
-        if (r.status === 503 || r.status === 429) { await new Promise(z => setTimeout(z, 1500 * 2 ** k)); continue; }
-        if (r.ok) hit = pickArtist(a.name, (await r.json()).artists);
-        break;
-      } catch { await new Promise(z => setTimeout(z, 1500 * 2 ** k)); }
+  const now = Date.now(), stale = x => !x || (x.miss && now - x.miss > MISS_DAYS * 864e5);
+  const all = [...artists].filter(a => norm(a.name))
+    .sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0) || (b.latest.price || 0) - (a.latest.price || 0)).slice(0, MB_MAX);
+  const todo = all.filter(a => stale(cache[a.name]));
+  const found = () => { const genres = {}, cc = {}; for (const a of all) { const x = cache[a.name], g = tagGenre(x); if (g) genres[a.name] = g; if (x?.c) cc[a.name] = x.c; } return {genres, countries: cc}; };
+  let sinceShow = 0;
+  const step = async n => { sinceShow += n; if (onBatch && sinceShow >= 150) { sinceShow = 0; save(); await onBatch(found()); } };   // show what's in so far
+  const minsLeft = requests => Math.max(1, Math.ceil(requests * 1.4 / 60));
+
+  // 1. ten names a request
+  const single = [];
+  for (let i = 0; i < todo.length; i += MB_BATCH) {
+    const part = todo.slice(i, i + MB_BATCH);
+    status(`Looking up genres and home countries on MusicBrainz: ${i + part.length} of ${todo.length} artists (about ${minsLeft((todo.length - i) / MB_BATCH)} min left)…`);
+    const d = await mbGet('artist/', {query: part.map(a => mbQuote(a.name)).join(' OR '), limit: 100});
+    const list = d && Array.isArray(d.artists) ? d.artists : null;
+    const whole = list && list.length < 100 && !(+d.count > list.length);   // every match came back, so a missing name isn't there
+    for (const a of part) {
+      const hit = list && pickArtist(a.name, list, true);
+      if (hit) cache[a.name] = mbEntry(hit);
+      else if (whole) cache[a.name] = {miss: now};
+      else single.push(a);   // the answer was cut off at 100 or never came: ask about this one on its own
     }
-    const cc = hit && (hit.country || (hit.area && (hit.area['iso-3166-1-codes'] || [])[0]));
-    cache[a.name] = {g: hit ? genreFromTags(hit.tags) : null, c: cc && /^[A-Z]{2}$/.test(cc) && !/^X[A-Z]$/.test(cc) ? cc : null};
-    if (i % 10 === 9) save();
-    await new Promise(z => setTimeout(z, 1100));   // MusicBrainz allows one request a second
+    await step(part.length);
+    await sleep(1100);   // MusicBrainz allows one request a second
+  }
+  // 2. names that need asking one at a time
+  for (const [j, a] of single.entries()) {
+    status(`Looking up genres on MusicBrainz, one name at a time: ${j + 1} of ${single.length} (about ${minsLeft(single.length - j)} min left)…`);
+    const d = await mbGet('artist/', {query: mbQuote(a.name), limit: 25});
+    if (d && Array.isArray(d.artists)) { const hit = pickArtist(a.name, d.artists); cache[a.name] = hit ? mbEntry(hit) : {miss: now}; }
+    if (j % 10 === 9) save();
+    await step(1);
+    await sleep(1100);
+  }
+  // 3. artists MusicBrainz knows but hasn't tagged: add up the tags on their albums, EPs and singles
+  const bare = all.filter(a => { const x = cache[a.name]; return x && x.id && !x.rg && !tagGenre(x); }).slice(0, MB_RG);
+  for (const [j, a] of bare.entries()) {
+    status(`Checking the releases of ${bare.length} artists MusicBrainz has no genre for: ${j + 1} of ${bare.length} (about ${minsLeft(bare.length - j)} min left)…`);
+    const x = cache[a.name], d = await mbGet('release-group/', {query: `arid:${x.id}`, limit: 50});
+    if (d && Array.isArray(d['release-groups'])) {
+      const sum = {};
+      for (const g of d['release-groups']) for (const t of g.tags || []) { const k = String(t.name).toLowerCase(); sum[k] = (sum[k] || 0) + Math.max(1, +t.count || 1); }
+      for (const [k, n] of x.t || []) sum[k] = (sum[k] || 0) + n;
+      x.t = keepTags(Object.entries(sum).map(([name, count]) => ({name, count}))); x.rg = 1;
+    }
+    if (j % 10 === 9) save();
+    await step(1);
+    await sleep(1100);
   }
   save();
-  return {...found(), looked: todo.length, asked: top.length};
+  return {...found(), looked: todo.length, asked: all.length};
 }
 // artists nobody could tag take the genre of the artists you play them back to back with (3+ times, 40%+ of it)
 function genresFromNeighbors(market) {
@@ -442,6 +503,20 @@ async function lfm(params, tries = 5) {
 }
 
 const JUNK_TAGS = new Set(['seen live', 'favorites', 'favourites', 'favorite', 'all', 'love', 'beautiful', 'awesome', 'female vocalists', 'male vocalists', 'spotify', 'my favorites', 'under 2000 listeners']);
+// after MusicBrainz: Last.fm's tags for artists still untagged, mapped onto the same genres
+async function lfmFill(artists, key) {
+  const todo = artists.filter(a => a.genre === 'Untagged').sort((a, b) => (b.latest.days || 0) - (a.latest.days || 0)).slice(0, 400), got = {};
+  for (const [i, a] of todo.entries()) {
+    status(`Asking Last.fm about artists still untagged: ${i + 1} of ${todo.length}…`);
+    try {
+      const d = await lfm({method: 'artist.gettoptags', artist: a.name, api_key: key, autocorrect: 1}, 2);
+      const g = genreFromTags((d.toptags?.tag || []).slice(0, 10).map(t => ({name: t.name, count: +t.count || 1})));
+      if (g) got[a.name] = g;
+    } catch { /* leave it untagged */ }
+    await new Promise(r => setTimeout(r, 220));
+  }
+  return got;
+}
 async function genresFor(artists, user, key) {
   const top = [...artists].sort((a, b) => (b.latest.market_share_90 || 0) - (a.latest.market_share_90 || 0)).slice(0, 40);
   const tagOf = {};
