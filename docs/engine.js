@@ -103,7 +103,7 @@ function build(plays, opts = {}) {
     for (const [d, c] of m) if (d >= d0 && d <= lastDay) { const i = d - d0; vol[i] = c[0]; min[i] = c[1]; st[i] = c[2]; sk[i] = c[3]; }
     // price (same as scripts/metrics.sql): (minutes part + days heard) x song depth x skips.
     //   minutes part: 30 x (0.7 x (0.5 EMA30 + 0.3 EMA60 + 0.2 EMA90) + 0.3 x EMA365) of daily minutes
-    //   days heard: days played in the last 365; depth: 0.8 to 1.2 by songs in the last 365 days (log, 30+ = 1.2);
+    //   days heard: 120 x a 90-day EMA of played-or-not; depth: 0.8 to 1.2 by songs in the last 365 days (log, 30+ = 1.2);
     //   skips: 1.2 at no skips to 0.8 at 50%+ over 90 days (10+ starts). heat: the same with the 7-day EMA,
     //   pace: the raw 7-day EMA in minutes a day. Every average starts from zero the day before the first play.
     const price = new Float64Array(n), heat = new Float64Array(n), pace = new Float64Array(n), part = new Float64Array(n);
@@ -112,7 +112,7 @@ function build(plays, opts = {}) {
     {
       const heard = vol.map(v => v > 0 ? 1 : 0), H = pre(heard), ST = pre(st), SK = pre(sk);
       const ds = daySongs.get(a), last = new Map(), expire = new Map(); let live = 0;
-      let e7 = 0, e30 = 0, e60 = 0, e90 = 0, e365 = 0;
+      let e7 = 0, e30 = 0, e60 = 0, e90 = 0, e365 = 0, h90 = 0;
       for (let i = 0; i < n; i++) {
         for (const t of expire.get(i) || []) if (last.get(t) + 365 === i) live--;
         const today = ds && ds.get(d0 + i);
@@ -121,15 +121,15 @@ function build(plays, opts = {}) {
           last.set(t, i); let q = expire.get(i + 365); if (!q) expire.set(i + 365, q = []); q.push(t);
         }
         songsN[i] = live; daysN[i] = H[i + 1] - H[Math.max(0, i - 364)];
-        e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91; e365 += (min[i] - e365) * 2 / 366;
+        e7 = 0.25 * min[i] + 0.75 * e7; e30 += (min[i] - e30) * 2 / 31; e60 += (min[i] - e60) * 2 / 61; e90 += (min[i] - e90) * 2 / 91; e365 += (min[i] - e365) * 2 / 366; h90 += (heard[i] - h90) * 2 / 91;
         const s90 = ST[i + 1] - ST[Math.max(0, i - 89)], k90 = SK[i + 1] - SK[Math.max(0, i - 89)];
         const g = genreOf[a], gi = d0 + i - firstDay, rest90 = G90[g] ? G90[g][gi] - e90 : 0;
         const sector = rest90 >= 1 ? 1 + 0.25 * (Math.min(2, Math.max(0.5, (G7[g][gi] - e7) / rest90)) - 1) : 1;
         const k = (0.8 + 0.4 * Math.min(1, Math.log(Math.max(1, live)) / Math.log(30)))
                 * (s90 >= 10 ? Math.min(1.2, Math.max(0.8, 1.2 - 0.8 * k90 / s90)) : 1) * sector;
         part[i] = 30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365);
-        price[i] = (part[i] + daysN[i]) * k;
-        heat[i] = (30 * e7 + daysN[i]) * k; pace[i] = e7;
+        price[i] = (part[i] + 120 * h90) * k;   // days heard: 120 x the recent share of days you played it
+        heat[i] = (30 * e7 + 120 * h90) * k; pace[i] = e7;
       }
     }
     const pv = new Float64Array(n); for (let i = 0; i < n; i++) pv[i] = price[i] * vol[i];

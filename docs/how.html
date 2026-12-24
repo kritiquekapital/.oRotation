@@ -70,12 +70,13 @@ SELECT c.artist, c.day,
        COALESCE(s.starts, 0)  AS starts,
        COALESCE(s.skips, 0)   AS skips,
        ROW_NUMBER() OVER (PARTITION BY c.artist ORDER BY c.day) AS rn
-FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);</code></pre></section><section id="s3"><h2>Price</h2><p>Price has two parts, so it rewards both kinds of fan. Minutes rewards loading up on an artist: your listening pace as a 30-day figure, so 1 minute a day reads as 30. The pace is 70% a blend of exponential moving averages (EMAs) of minutes a day (half the 30-day, three tenths the 60-day, a fifth the 90-day) and 30% the 365-day EMA, so an artist you play all year keeps a floor between binges. Days heard rewards showing up often: 1 for every day you played the artist in the last 365 days. Then two adjustments of up to 20% each way: song depth (one song on repeat counts less than 30 or more different songs, on a log scale) and skips (no skips adds 20%, a 25% skip rate is even, 50% or more takes 20% off, over 90 days once there are 10 starts). Last, a sector mood moves every tagged artist by 0.875 to 1.25 times: how much you&#x27;re playing the rest of its genre this week against usual, so a country day lifts all country artists and a genre you stop playing slides together. Heat is the same formula with the fast 7-day EMA, a faint line that still shows each binge. An EMA depends on yesterday, so it&#x27;s written as a recursive query that walks forward one day at a time.</p><pre><code><span class="c">-- 3. price: two parts that reward two kinds of fan, then two small adjustments.</span>
+FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USING (artist, day);</code></pre></section><section id="s3"><h2>Price</h2><p>Price has two parts, so it rewards both kinds of fan. Minutes rewards loading up on an artist: your listening pace as a 30-day figure, so 1 minute a day reads as 30. The pace is 70% a blend of exponential moving averages (EMAs) of minutes a day (half the 30-day, three tenths the 60-day, a fifth the 90-day) and 30% the 365-day EMA, so an artist you play all year keeps a floor between binges. Days heard rewards showing up often: up to 120, by the share of recent days you played the artist (a 90-day EMA of played or not), so it climbs while you keep coming back and fades when you stop. Then two adjustments of up to 20% each way: song depth (one song on repeat counts less than 30 or more different songs, on a log scale) and skips (no skips adds 20%, a 25% skip rate is even, 50% or more takes 20% off, over 90 days once there are 10 starts). Last, a sector mood moves every tagged artist by 0.875 to 1.25 times: how much you&#x27;re playing the rest of its genre this week against usual, so a country day lifts all country artists and a genre you stop playing slides together. Heat is the same formula with the fast 7-day EMA, a faint line that still shows each binge. An EMA depends on yesterday, so it&#x27;s written as a recursive query that walks forward one day at a time.</p><pre><code><span class="c">-- 3. price: two parts that reward two kinds of fan, then two small adjustments.</span>
 <span class="c">--    Minutes (loading up on an artist): your listening pace as a 30-day figure, so 1 minute a day reads</span>
 <span class="c">--      as 30. The pace is 70% a blend of 30, 60 and 90-day exponential moving averages of daily minutes</span>
 <span class="c">--      (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)) and 30% the 365-day EMA, so an</span>
 <span class="c">--      artist you play all year keeps a floor between binges.</span>
-<span class="c">--    Days heard (showing up often): 1 for every day you played the artist in the last 365 days.</span>
+<span class="c">--    Days heard (showing up often): 120 x the share of recent days you played the artist (90-day EMA of</span>
+<span class="c">--      played-or-not), so it climbs while you keep coming back and fades when you stop.</span>
 <span class="c">--    Song depth: up to 20% off for one song on repeat, up to 20% on for 30+ different songs in the last</span>
 <span class="c">--      365 days (log scale, about even at 5 songs).</span>
 <span class="c">--    Skips: up to 20% on for never skipping, even at a 25% skip rate, up to 20% off at 50% and over</span>
@@ -88,7 +89,7 @@ CREATE OR REPLACE TABLE ema AS
 WITH RECURSIVE ema AS (
     SELECT artist, rn, day, volume, minutes, starts, skips,
            0.25 * minutes AS e7, minutes * 2 / 31.0 AS e30, minutes * 2 / 61.0 AS e60, minutes * 2 / 91.0 AS e90,
-           minutes * 2 / 366.0 AS e365
+           minutes * 2 / 366.0 AS e365, CASE WHEN volume &gt; 0 THEN 2 / 91.0 ELSE 0 END AS h90
     FROM artist_day WHERE rn = 1
     UNION ALL
     SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips,
@@ -96,7 +97,8 @@ WITH RECURSIVE ema AS (
            a.minutes * 2 / 31.0 + e.e30 * 29 / 31.0,
            a.minutes * 2 / 61.0 + e.e60 * 59 / 61.0,
            a.minutes * 2 / 91.0 + e.e90 * 89 / 91.0,
-           a.minutes * 2 / 366.0 + e.e365 * 364 / 366.0
+           a.minutes * 2 / 366.0 + e.e365 * 364 / 366.0,
+           CASE WHEN a.volume &gt; 0 THEN 2 / 91.0 ELSE 0 END + e.h90 * 89 / 91.0
     FROM artist_day a JOIN ema e ON a.artist = e.artist AND a.rn = e.rn + 1
 )
 SELECT * FROM ema;
@@ -158,8 +160,8 @@ adj AS (
     FROM win
 )
 SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365, sector,
-       (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
-       (30 * e7 + days_365) * k AS heat,
+       (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + 120 * h90) * k AS price,
+       (30 * e7 + 120 * h90) * k AS heat,
        30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,
        e7 AS pace
 FROM adj;</code></pre></section><section id="s4"><h2>Every other metric</h2><p>These are window functions: each row looks back over the 30 or 90 days before it. VWAP is price weighted by plays. The 30 and 90-day returns are left empty when the old price is under 3, so a near-zero start doesn&#x27;t print a 10,000% gain. Volatility is how much your week-to-week minutes swing compared with their average: under 1 is a steady fan, 2 and up comes in binges. Market share is your minutes on an artist over all your minutes. Short interest is skips over starts, once there are 10 starts. Listing tiers scale with how much you listen: an artist is listed once it has 0.4% of your last 90 days of listening, spread over 3 or more weeks. A fiery run is a real binge: a 7-day pace at least 3 times the 90-day average and at least 5 minutes a day, 5 days running.</p><pre><code><span class="c">-- 4. The other metrics, all window functions over the price table.</span>

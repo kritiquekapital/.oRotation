@@ -54,7 +54,8 @@ FROM calendar c LEFT JOIN daily d USING (artist, day) LEFT JOIN starts_day s USI
 --      as 30. The pace is 70% a blend of 30, 60 and 90-day exponential moving averages of daily minutes
 --      (0.5 x EMA30 + 0.3 x EMA60 + 0.2 x EMA90; alpha = 2 / (n + 1)) and 30% the 365-day EMA, so an
 --      artist you play all year keeps a floor between binges.
---    Days heard (showing up often): 1 for every day you played the artist in the last 365 days.
+--    Days heard (showing up often): 120 x the share of recent days you played the artist (90-day EMA of
+--      played-or-not), so it climbs while you keep coming back and fades when you stop.
 --    Song depth: up to 20% off for one song on repeat, up to 20% on for 30+ different songs in the last
 --      365 days (log scale, about even at 5 songs).
 --    Skips: up to 20% on for never skipping, even at a 25% skip rate, up to 20% off at 50% and over
@@ -67,7 +68,7 @@ CREATE OR REPLACE TABLE ema AS
 WITH RECURSIVE ema AS (
     SELECT artist, rn, day, volume, minutes, starts, skips,
            0.25 * minutes AS e7, minutes * 2 / 31.0 AS e30, minutes * 2 / 61.0 AS e60, minutes * 2 / 91.0 AS e90,
-           minutes * 2 / 366.0 AS e365
+           minutes * 2 / 366.0 AS e365, CASE WHEN volume > 0 THEN 2 / 91.0 ELSE 0 END AS h90
     FROM artist_day WHERE rn = 1
     UNION ALL
     SELECT a.artist, a.rn, a.day, a.volume, a.minutes, a.starts, a.skips,
@@ -75,7 +76,8 @@ WITH RECURSIVE ema AS (
            a.minutes * 2 / 31.0 + e.e30 * 29 / 31.0,
            a.minutes * 2 / 61.0 + e.e60 * 59 / 61.0,
            a.minutes * 2 / 91.0 + e.e90 * 89 / 91.0,
-           a.minutes * 2 / 366.0 + e.e365 * 364 / 366.0
+           a.minutes * 2 / 366.0 + e.e365 * 364 / 366.0,
+           CASE WHEN a.volume > 0 THEN 2 / 91.0 ELSE 0 END + e.h90 * 89 / 91.0
     FROM artist_day a JOIN ema e ON a.artist = e.artist AND a.rn = e.rn + 1
 )
 SELECT * FROM ema;
@@ -137,8 +139,8 @@ adj AS (
     FROM win
 )
 SELECT artist, rn, day, volume, minutes, starts, skips, songs_365, days_365, sector,
-       (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + days_365) * k AS price,
-       (30 * e7 + days_365) * k AS heat,
+       (30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) + 120 * h90) * k AS price,
+       (30 * e7 + 120 * h90) * k AS heat,
        30 * (0.7 * (0.5 * e30 + 0.3 * e60 + 0.2 * e90) + 0.3 * e365) AS minutes_part,
        e7 AS pace
 FROM adj;
